@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+
 from anomaly_qc.data.inventory import build_inventory
 
 
@@ -39,6 +40,7 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(args.output, index=False)
     print(f"Inventaire écrit dans {args.output}")
+
 
 if __name__ == "__main__":
     main()
