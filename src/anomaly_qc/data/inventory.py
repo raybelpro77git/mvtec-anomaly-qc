@@ -27,7 +27,18 @@ def count_masks(category_dir: Path, defect_type: str, images: list[Path]) -> int
 
     Lève ValueError si un masque manque.
     """
-    ...
+    missing = []
+    for image in images:
+        mask = category_dir / "ground_truth" / defect_type / f"{image.stem}_mask.png"
+        if not mask.exists():
+            missing.append(image.name)
+
+    if missing:
+        raise ValueError(
+            f"Masques manquants pour {category_dir.name}/{defect_type} : {', '.join(missing)}"
+        )
+
+    return len(images)
 
 
 def build_inventory(root: Path, categories: list[str]) -> pd.DataFrame:
