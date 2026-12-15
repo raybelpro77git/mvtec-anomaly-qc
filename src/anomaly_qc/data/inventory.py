@@ -45,12 +45,50 @@ def build_inventory(root: Path, categories: list[str]) -> pd.DataFrame:
     """Une ligne par (catégorie, split, type de défaut)."""
     rows = []
     for category in categories:
-        # 1. Vérifier que root / category existe, sinon ValueError.
-        # 2. Vérifier que ground_truth/good n'existe pas, sinon ValueError.
-        # 3. Pour chaque split, pour chaque sous-dossier (= type de défaut) :
-        #    - lister les images ;
-        #    - n_masks = 0 si "good", sinon count_masks(...) ;
-        #    - ajouter un dict à rows.
-        # 4. Si la catégorie n'a aucune image, ValueError.
-        ...
+        category_dir = root / category
+        if not category_dir.is_dir():
+            raise ValueError(
+                f"Catégorie introuvable ou invalide '{category}' : dossier attendu {category_dir}"
+            )
+
+        good_gt_dir = category_dir / "ground_truth" / "good"
+        if good_gt_dir.exists():
+            raise ValueError(
+                f"Arborescence corrompue pour '{category}' : {good_gt_dir} ne devrait pas exister"
+            )
+
+        total_images = 0
+        for split in SPLITS:
+            split_dir = category_dir / split
+            if not split_dir.is_dir():
+                raise ValueError(
+                    f"Split manquant pour '{category}' : dossier attendu {split_dir}"
+                )
+
+            defect_dirs = sorted(d for d in split_dir.iterdir() if d.is_dir())
+            for defect_dir in defect_dirs:
+                defect_type = defect_dir.name
+                images = list_images(defect_dir)
+                total_images += len(images)
+                n_masks = (
+                    0
+                    if defect_type == "good"
+                    else count_masks(category_dir, defect_type, images)
+                )
+                rows.append(
+                    {
+                        "category": category,
+                        "split": split,
+                        "defect_type": defect_type,
+                        "n_images": len(images),
+                        "n_masks": n_masks,
+                        "resolutions": describe_resolutions(images),
+                    }
+                )
+
+        if total_images == 0:
+            raise ValueError(
+                f"Aucune image trouvée pour la catégorie '{category}' dans {category_dir}"
+            )
+
     return pd.DataFrame(rows)
