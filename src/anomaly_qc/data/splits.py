@@ -1,4 +1,7 @@
 import random
+from pathlib import Path
+
+from anomaly_qc.data.inventory import list_images
 
 
 def split_files(
@@ -23,3 +26,47 @@ def split_files(
     train = sorted(shuffled[n_val + n_test :])
 
     return train, val, test
+
+
+def _rel_paths(folder: Path, root: Path) -> list[str]:
+    """Renvoie les chemins relatifs POSIX des images d'un dossier."""
+    return [img.relative_to(root).as_posix() for img in list_images(folder)]
+
+
+def assign_roles(root: Path, category: str, seed: int) -> dict:
+    """Attribue un rôle fixe à chaque image d'une catégorie."""
+    category_dir = root / category
+    if not category_dir.is_dir():
+        raise ValueError(
+            f"Catégorie introuvable ou invalide '{category}' : dossier attendu {category_dir}"
+        )
+
+    train_good_files = _rel_paths(category_dir / "train" / "good", root)
+    train_normal, val_normal, _ = split_files(
+        train_good_files, val_frac=0.2, test_frac=0.0, seed=seed
+    )
+
+    test_good = _rel_paths(category_dir / "test" / "good", root)
+
+    defects: dict[str, dict[str, list[str]]] = {}
+    test_dir = category_dir / "test"
+    defect_dirs = sorted(
+        d for d in test_dir.iterdir() if d.is_dir() and d.name != "good"
+    )
+    for defect_dir in defect_dirs:
+        defect_files = _rel_paths(defect_dir, root)
+        d_train, d_val, d_test = split_files(
+            defect_files, val_frac=0.2, test_frac=0.2, seed=seed
+        )
+        defects[defect_dir.name] = {
+            "train": d_train,
+            "val": d_val,
+            "test": d_test,
+        }
+
+    return {
+        "train_normal": train_normal,
+        "val_normal": val_normal,
+        "test_good": test_good,
+        "defects": defects,
+    }
