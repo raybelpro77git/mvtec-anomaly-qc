@@ -1,0 +1,204 @@
+"""Tests du découpage MVTec AD : partition, reproductibilité et absence de fuite.
+
+Deux familles de tests :
+- les tests du code (split_files, build_fold), sur des données synthétiques ;
+- les tests des fichiers de splits/ réellement commités, qui tournent aussi
+  dans la CI puisque les JSON sont versionnés (les images, elles, ne le sont pas).
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from anomaly_qc.data.splits import assign_roles, build_fold, split_files
+
+# Chemin calculé depuis ce fichier, et non depuis le dossier courant : les
+# tests trouvent splits/ quel que soit l'endroit d'où pytest est lancé.
+SPLITS_DIR = Path(__file__).resolve().parent.parent / "splits"
+SPLIT_FILES = sorted(SPLITS_DIR.glob("*/*.json"))
+
+
+@pytest.fixture
+def fake_mvtec_multi(tmp_path: Path) -> Path:
+    """Crée une mini-catégorie MVTec AD avec trois types de défauts.
+
+    Contrairement à fake_mvtec (conftest.py), elle a plusieurs types de
+    défauts : un fold a besoin d'au moins un type vu et d'un type retiré.
+    Pas de masques : assign_roles ne lit que les images.
+
+    Args:
+        tmp_path: Dossier temporaire fourni par pytest.
+
+    Returns:
+        La racine du mini dataset, à utiliser avec la catégorie "toy".
+    """
+    toy = tmp_path / "toy"
+
+    train_good = toy / "train" / "good"
+    test_good = toy / "test" / "good"
+    train_good.mkdir(parents=True)
+    test_good.mkdir(parents=True)
+
+    for i in range(10):
+        Image.new("RGB", (8, 8)).save(train_good / f"{i:03d}.png")
+
+    for i in range(4):
+        Image.new("RGB", (8, 8)).save(test_good / f"{i:03d}.png")
+
+    # 5 images par type : round(5 * 0.2) = 1, donc chaque type a au moins
+    # une image en entraînement, en validation et en test.
+    for defect in ("cut", "hole", "print"):
+        defect_dir = toy / "test" / defect
+        defect_dir.mkdir(parents=True)
+        for i in range(5):
+            Image.new("RGB", (8, 8)).save(defect_dir / f"{i:03d}.png")
+
+    return tmp_path
+
+
+def test_split_files_partition() -> None:
+    """split_files répartit chaque fichier dans une et une seule partie."""
+    files = [f"{i:03d}.png" for i in range(17)]
+    train, val, test = split_files(files, val_frac=0.2, test_frac=0.2, seed=42)
+
+    # 1. Les tailles attendues (round(17 * 0.2) = 3 pour val et test, reste 11 pour train)
+    assert len(train) == 11
+    assert len(val) == 3
+    assert len(test) == 3
+
+    # 2. Aucun chevauchement entre les trois ensembles
+    train_set, val_set, test_set = set(train), set(val), set(test)
+    assert not (train_set & val_set)
+    assert not (train_set & test_set)
+    assert not (val_set & test_set)
+
+    # 3. Aucune perte : l'union redonne exactement la liste de départ.
+    # Avec les tailles (11 + 3 + 3 = 17), cela exclut aussi tout doublon.
+    assert (train_set | val_set | test_set) == set(files)
+
+
+def test_split_files_is_deterministic() -> None:
+    """Même graine, même découpage, quel que soit l'ordre de la liste reçue."""
+    # Liste volontairement désordonnée : sur une liste déjà triée, un tri en
+    # place (files.sort()) ne serait pas détecté par le point 3.
+    files = [f"{i:03d}.png" for i in reversed(range(17))]
+    original = list(files)
+
+    first = split_files(files, val_frac=0.2, test_frac=0.2, seed=42)
+    second = split_files(files, val_frac=0.2, test_frac=0.2, seed=42)
+    other = split_files(files, val_frac=0.2, test_frac=0.2, seed=0)
+
+    # 1. Même graine, même résultat (les 3 listes sont strictement identiques)
+    assert first == second
+
+    # 2. Graine différente, résultat différent (comparaison sur la liste de validation).
+    # Prouve que la graine sert vraiment, et que le découpage n'est pas figé.
+    assert first[1] != other[1]
+
+    # 3. La liste passée en argument n'a pas été modifiée en place
+    assert files == original
+
+    # 4. L'ordre de la liste reçue n'influence pas le résultat : le découpage
+    # est le même quel que soit l'ordre dans lequel le disque renvoie les images.
+    assert split_files(sorted(files), val_frac=0.2, test_frac=0.2, seed=42) == first
+
+
+# Un test par type retiré plutôt qu'une boucle : en cas d'échec, pytest
+# indique quel fold fuit, et les autres sont quand même vérifiés.
+@pytest.mark.parametrize("held_out", ["cut", "hole", "print"])
+def test_build_fold_no_leakage(fake_mvtec_multi: Path, held_out: str) -> None:
+    """Un fold n'utilise jamais une image de test pour apprendre.
+
+    Args:
+        fake_mvtec_multi: Racine du mini dataset à trois types de défauts.
+        held_out: Le type de défaut retiré pour ce fold.
+    """
+    roles = assign_roles(fake_mvtec_multi, "toy", seed=42)
+    fold = build_fold(roles, held_out)
+
+    # 1. Rien de ce qui sert à apprendre (train/val) ne se retrouve en test
+    learning = set(
+        fold["train_normal"]
+        + fold["val_normal"]
+        + fold["train_defect"]
+        + fold["val_defect"]
+    )
+    evaluation = set(fold["test_seen"] + fold["test_unseen"])
+    assert not (learning & evaluation)
+
+    # 2. Le type retiré n'apparaît nulle part ailleurs que dans test_unseen :
+    # sinon, le « défaut jamais vu » aurait en partie été vu.
+    seen_pools = fold["train_defect"] + fold["val_defect"] + fold["test_seen"]
+    assert all(f"/test/{held_out}/" not in path for path in seen_pools)
+
+    # 3. test_unseen contient exactement test/good et les 5 images du type retiré.
+    # Comparaison d'ensembles complets : une image manquante comme une image
+    # en trop font échouer le test.
+    expected_unseen = set(roles["test_good"]) | {
+        f"toy/test/{held_out}/{i:03d}.png" for i in range(5)
+    }
+    assert set(fold["test_unseen"]) == expected_unseen
+
+
+def test_build_fold_unknown_type_raises(fake_mvtec_multi: Path) -> None:
+    """Une faute de frappe sur le type retiré lève une erreur explicite.
+
+    Args:
+        fake_mvtec_multi: Racine du mini dataset à trois types de défauts.
+    """
+    roles = assign_roles(fake_mvtec_multi, "toy", seed=42)
+
+    # "thred" simule une faute de frappe sur "thread" : sans erreur, on
+    # obtiendrait un fold sans aucun défaut inconnu.
+    with pytest.raises(ValueError, match="Type de défaut inconnu") as exc_info:
+        build_fold(roles, held_out="thred")
+
+    # Le message doit lister les types possibles, pour corriger immédiatement.
+    message = str(exc_info.value)
+    assert "cut" in message
+    assert "hole" in message
+    assert "print" in message
+
+
+def test_all_folds_are_committed() -> None:
+    """Les 14 folds (carpet 5, hazelnut 4, screw 5) sont bien dans splits/."""
+    # Garde-fou du test suivant : si splits/ était vide, le test paramétré
+    # ne tournerait sur aucun fichier et passerait sans rien vérifier.
+    assert len(SPLIT_FILES) == 14
+
+
+@pytest.mark.parametrize(
+    "split_path", SPLIT_FILES, ids=lambda p: f"{p.parent.name}/{p.stem}"
+)
+def test_committed_split_has_no_leakage(split_path: Path) -> None:
+    """Chaque fichier de splits/ commité est cohérent et sans fuite.
+
+    Vérifie les vrais fichiers utilisés pour l'entraînement : ils pourraient
+    être faux sans bug dans le code (modification à la main, régénération
+    partielle, fichier oublié d'une ancienne version).
+
+    Args:
+        split_path: Chemin d'un fichier JSON de splits/.
+    """
+    with open(split_path, encoding="utf-8") as f:
+        data = json.load(f)
+
+    # 1. Cohérence entre le nom du fichier et son contenu
+    held_out = data["held_out"]
+    assert split_path.stem == f"fold_{held_out}"
+
+    # 2. Étanchéité stricte entre apprentissage et évaluation
+    learning = set(
+        data["train_normal"]
+        + data["val_normal"]
+        + data["train_defect"]
+        + data["val_defect"]
+    )
+    evaluation = set(data["test_seen"] + data["test_unseen"])
+    assert not (learning & evaluation)
+
+    # 3. Le type retiré n'apparaît que dans test_unseen
+    seen_pools = data["train_defect"] + data["val_defect"] + data["test_seen"]
+    assert all(f"/test/{held_out}/" not in path for path in seen_pools)
