@@ -70,3 +70,40 @@ def assign_roles(root: Path, category: str, seed: int) -> dict:
         "test_good": test_good,
         "defects": defects,
     }
+
+def build_fold(roles: dict, held_out: str) -> dict[str, list[str]]:
+    """Construit les 6 ensembles d'un fold à partir des rôles d'une catégorie."""
+    defects = roles["defects"]
+    if held_out not in defects:
+        available = ", ".join(sorted(defects))
+        raise ValueError(
+            f"Type de défaut inconnu '{held_out}'. Types disponibles : {available}"
+        )
+
+    train_defect: list[str] = []
+    val_defect: list[str] = []
+    test_seen: list[str] = list(roles["test_good"])
+
+    for defect_type, splits in defects.items():
+        if defect_type == held_out:
+            continue
+        train_defect.extend(splits["train"])
+        val_defect.extend(splits["val"])
+        test_seen.extend(splits["test"])
+
+    held_out_splits = defects[held_out]
+    test_unseen = (
+        list(roles["test_good"])
+        + held_out_splits["train"]
+        + held_out_splits["val"]
+        + held_out_splits["test"]
+    )
+
+    return {
+        "train_normal": sorted(roles["train_normal"]),
+        "val_normal": sorted(roles["val_normal"]),
+        "train_defect": sorted(train_defect),
+        "val_defect": sorted(val_defect),
+        "test_seen": sorted(test_seen),
+        "test_unseen": sorted(test_unseen),
+    }
