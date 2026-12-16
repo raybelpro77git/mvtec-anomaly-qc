@@ -1,6 +1,9 @@
 import json
 from pathlib import Path
 
+from PIL import Image
+from torch.utils.data import Dataset
+
 
 def load_samples(split_path: Path, set_names: list[str]) -> list[tuple[str, int]]:
     """Lit un fold et renvoie les couples (chemin, étiquette) des ensembles demandés."""
@@ -22,3 +25,31 @@ def load_samples(split_path: Path, set_names: list[str]) -> list[tuple[str, int]
             samples.append((rel_path, label))
 
     return samples
+
+
+class MVTecDataset(Dataset):
+    """Charge les images d'une liste de couples (chemin, étiquette)."""
+
+    def __init__(self, root: Path, samples: list[tuple[str, int]], transform=None):
+
+        self.root = root
+
+        self.samples = samples
+
+        self.transform = transform
+
+    def __len__(self) -> int:
+
+        return len(self.samples)
+
+    def __getitem__(self, idx: int):
+
+        rel_path, label = self.samples[idx]
+
+        with Image.open(self.root / rel_path) as img:
+            image = img.convert("RGB")
+
+        if self.transform is not None:
+            image = self.transform(image)
+
+        return image, label
