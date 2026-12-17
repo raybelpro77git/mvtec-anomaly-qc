@@ -2,8 +2,10 @@
 
 import pytest
 import torch
+from torch import nn
+from torch.utils.data import DataLoader, TensorDataset
 
-from anomaly_qc.training.trainer import compute_class_weights
+from anomaly_qc.training.trainer import compute_class_weights, evaluate
 
 
 def test_compute_class_weights_values() -> None:
@@ -47,3 +49,68 @@ def test_compute_class_weights_unexpected_label_raises() -> None:
 
     with pytest.raises(ValueError, match="Étiquettes inattendues"):
         compute_class_weights(samples, num_classes=2)
+
+
+class ScoreEqualsInputModel(nn.Module):
+    """Faux modèle dont on contrôle les scores : logits = (-x, x).
+
+    Après softmax, la probabilité de défaut (classe 1) augmente avec x. On
+    choisit donc l'ordre des scores en choisissant les valeurs de x, sans
+    entraînement ni vraies images.
+    """
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.cat((-x, x), dim=1)
+
+
+def _make_loader(x: torch.Tensor, y: torch.Tensor) -> DataLoader:
+    """Crée un DataLoader de validation à partir de tenseurs.
+
+    batch_size=2 sur 5 exemples donne 3 batchs dont un incomplet : la
+    concaténation des scores et des étiquettes est vraiment testée.
+    shuffle=False, comme pour toute évaluation : l'ordre des sorties doit
+    suivre celui des données.
+    """
+    return DataLoader(TensorDataset(x, y), batch_size=2, shuffle=False)
+
+
+def test_evaluate_perfect_ranking() -> None:
+    """Tous les défauts ont un score plus haut que les normales : AUROC = 1.
+
+    Vérifie aussi que scores et étiquettes couvrent tous les exemples, dans
+    l'ordre d'origine, et que les scores sont des probabilités.
+    """
+    x = torch.tensor([[-2.0], [-1.0], [1.0], [2.0], [3.0]])
+    y = torch.tensor([0, 0, 1, 1, 1])
+
+    metrics = evaluate(
+        model=ScoreEqualsInputModel(),
+        loader=_make_loader(x, y),
+        criterion=nn.CrossEntropyLoss(),
+        device=torch.device("cpu"),
+    )
+
+    assert metrics["auroc"] == 1.0
+    assert len(metrics["scores"]) == len(x)
+    assert metrics["labels"].tolist() == [0, 0, 1, 1, 1]
+    # Probabilités issues du softmax : forcément entre 0 et 1.
+    assert ((metrics["scores"] >= 0) & (metrics["scores"] <= 1)).all()
+
+
+def test_evaluate_inverted_ranking() -> None:
+    """Les défauts ont les scores les plus bas : AUROC = 0.
+
+    Garantit que le score est la probabilité de la classe 1 ([:, 1] du
+    softmax) : avec [:, 0], ce test et le précédent s'inverseraient.
+    """
+    x = torch.tensor([[3.0], [2.0], [-1.0], [-2.0], [-3.0]])
+    y = torch.tensor([0, 0, 1, 1, 1])
+
+    metrics = evaluate(
+        model=ScoreEqualsInputModel(),
+        loader=_make_loader(x, y),
+        criterion=nn.CrossEntropyLoss(),
+        device=torch.device("cpu"),
+    )
+
+    assert metrics["auroc"] == 0.0
