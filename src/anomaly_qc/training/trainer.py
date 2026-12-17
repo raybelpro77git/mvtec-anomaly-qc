@@ -187,6 +187,7 @@ def fit(
     device: torch.device,
     *,
     epochs: int,
+    patience: int = 3,
     freeze_backbone: bool = False,
 ) -> dict:
     """Entraîne le modèle en le validant à chaque époque, et garde le meilleur.
@@ -196,8 +197,10 @@ def fit(
     deuxième règle compte parce que l'AUROC atteint vite 1.0 et ne peut plus
     départager les époques, alors que la loss continue d'évoluer.
 
-    En sortie, le modèle contient les poids de la meilleure époque, et non
-    ceux de la dernière.
+    L'entraînement s'arrête avant epochs si aucune époque ne bat la meilleure
+    pendant patience époques consécutives (early stopping). En sortie, le
+    modèle contient les poids de la meilleure époque, et non ceux de la
+    dernière.
 
     Args:
         model: Le classifieur à entraîner, déjà sur device.
@@ -206,29 +209,38 @@ def fit(
         criterion: La loss, la même pour l'entraînement et la validation.
         optimizer: L'optimiseur qui met à jour les poids entraînables.
         device: Le périphérique de calcul (cuda ou cpu).
-        epochs: Le nombre d'époques à effectuer, au moins 1.
+        epochs: Le nombre maximal d'époques, au moins 1.
+        patience: Le nombre d'époques sans amélioration toléré avant
+            l'arrêt, au moins 1. Une valeur trop basse arrêterait sur une
+            simple fluctuation de la validation.
         freeze_backbone: Si True, le backbone reste en mode eval pendant
             l'entraînement (BatchNorm figées), seule la tête apprend.
 
     Returns:
         Un dictionnaire avec :
-            - "history" : une entrée par époque (epoch, train_loss,
-              val_loss, val_auroc) ;
+            - "history" : une entrée par époque effectuée (epoch,
+              train_loss, val_loss, val_auroc) ;
             - "best_epoch" : le numéro de la meilleure époque ;
             - "best_val_auroc" : son AUROC de validation ;
-            - "best_val_loss" : sa loss de validation.
+            - "best_val_loss" : sa loss de validation ;
+            - "epochs_run" : le nombre d'époques effectivement réalisées ;
+            - "stopped_early" : True si l'entraînement s'est arrêté avant
+              epochs.
 
     Raises:
-        ValueError: Si epochs est inférieur à 1.
+        ValueError: Si epochs ou patience est inférieur à 1.
     """
     if epochs < 1:
         raise ValueError(f"epochs doit valoir au moins 1, reçu {epochs}.")
+    if patience < 1:
+        raise ValueError(f"patience doit valoir au moins 1, reçu {patience}.")
 
     history: list[dict] = []
     best_val_auroc = -1.0
     best_val_loss = float("inf")
     best_epoch = 0
     best_weights: dict | None = None
+    epochs_without_improvement = 0
 
     for epoch in range(1, epochs + 1):
         # Étape 1 : un passage complet sur les données d'entraînement.
@@ -275,6 +287,9 @@ def fit(
             # deepcopy : state_dict() renvoie des références vers les poids,
             # qui continueraient de changer pendant les époques suivantes.
             best_weights = copy.deepcopy(model.state_dict())
+            epochs_without_improvement = 0
+        else:
+            epochs_without_improvement += 1
 
         marker = " *" if is_better else ""
         print(
@@ -282,14 +297,30 @@ def fit(
             f"val_loss={val_loss:.4f} val_auroc={val_auroc:.4f}{marker}"
         )
 
-    # Étape 4 : le modèle repart avec les poids de la meilleure époque.
+        # Étape 4 : arrêt anticipé. >= plutôt que == par prudence : le seuil
+        # ne peut pas être sauté, même si l'incrémentation change un jour.
+        # epoch < epochs : à la dernière époque, la boucle finit de toute façon,
+        # il n'y a rien à interrompre.
+        if epochs_without_improvement >= patience and epoch < epochs:
+            print(
+                f"Arrêt anticipé à l'époque {epoch} : aucune amélioration "
+                f"depuis {patience} époques (meilleure : {best_epoch})."
+            )
+            break
+
+    # Étape 5 : le modèle repart avec les poids de la meilleure époque.
     # best_weights ne peut pas être None : epochs >= 1, et la première époque
     # bat toujours l'AUROC initiale de -1.
     model.load_state_dict(best_weights)
 
+    # Le nombre d'époques réalisées dit à lui seul s'il y a eu arrêt anticipé,
+    # sans flag à tenir à jour dans la boucle.
+    epochs_run = len(history)
     return {
         "history": history,
         "best_epoch": best_epoch,
         "best_val_auroc": best_val_auroc,
         "best_val_loss": best_val_loss,
+        "epochs_run": epochs_run,
+        "stopped_early": epochs_run < epochs,
     }
