@@ -3,6 +3,8 @@
 from collections import Counter
 
 import torch
+from torch import nn
+from torch.utils.data import DataLoader
 
 
 def compute_class_weights(
@@ -47,3 +49,63 @@ def compute_class_weights(
 
     # float32 : le type attendu par CrossEntropyLoss, qui refuserait du float64.
     return torch.tensor(weights, dtype=torch.float32)
+
+
+def train_one_epoch(
+    model: nn.Module,
+    loader: DataLoader,
+    criterion: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    device: torch.device,
+    freeze_backbone: bool = False,
+) -> float:
+    """Entraîne le modèle sur une époque et renvoie la loss moyenne de l'époque.
+
+    Args:
+        model: Le classifieur à entraîner, déjà sur device.
+        loader: Le DataLoader d'entraînement, qui renvoie (images, étiquettes).
+        criterion: La loss, par exemple nn.CrossEntropyLoss avec poids de classes.
+        optimizer: L'optimiseur des paramètres entraînables.
+        device: Le périphérique de calcul (cuda ou cpu).
+        freeze_backbone: True si le backbone est gelé ; le modèle reste alors
+            en mode eval() pour que les BatchNorm ne bougent pas.
+
+    Returns:
+        La moyenne des loss de batch, pondérée par la taille des batchs. Avec
+        des poids de classes, chaque loss de batch est elle-même une moyenne
+        pondérée par classe : la valeur sert à suivre l'apprentissage, pas à
+        donner une loss exacte par image.
+    """
+    # Backbone gelé : en mode train(), les BatchNorm mettraient à jour leurs
+    # statistiques à chaque batch, et le backbone "gelé" changerait quand même.
+    # En eval(), les gradients circulent toujours vers fc, qui n'a ni
+    # BatchNorm ni dropout : seule la dernière couche apprend.
+    if freeze_backbone:
+        model.eval()
+    else:
+        model.train()
+
+    total_loss = 0.0
+    total_samples = 0
+
+    for images, labels in loader:
+        # non_blocking : avec pin_memory=True dans le DataLoader, le transfert
+        # vers le GPU se fait pendant que le CPU prépare le batch suivant.
+        images = images.to(device, non_blocking=True)
+        labels = labels.to(device, non_blocking=True)
+
+        # set_to_none : supprime les gradients au lieu de les remettre à zéro,
+        # ce qui évite une écriture mémoire inutile.
+        optimizer.zero_grad(set_to_none=True)
+        logits = model(images)
+        loss = criterion(logits, labels)
+        loss.backward()
+        optimizer.step()
+
+        # Pondération par la taille du batch : le dernier batch est souvent plus
+        # petit, et une moyenne des moyennes lui donnerait trop de poids.
+        batch_size = images.size(0)
+        total_loss += loss.item() * batch_size
+        total_samples += batch_size
+
+    return total_loss / total_samples
