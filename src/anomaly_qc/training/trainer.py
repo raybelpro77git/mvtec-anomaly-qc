@@ -3,6 +3,7 @@
 from collections import Counter
 
 import torch
+from sklearn.metrics import roc_auc_score
 from torch import nn
 from torch.utils.data import DataLoader
 
@@ -109,3 +110,68 @@ def train_one_epoch(
         total_samples += batch_size
 
     return total_loss / total_samples
+
+
+def evaluate(
+    model: nn.Module,
+    loader: DataLoader,
+    criterion: nn.Module,
+    device: torch.device,
+) -> dict:
+    """Évalue le modèle sans l'entraîner : loss, AUROC, scores et étiquettes.
+
+    Args:
+        model: Le classifieur à évaluer, déjà sur device.
+        loader: Le DataLoader de validation ou de test, sans mélange.
+        criterion: La même loss qu'à l'entraînement, pour des valeurs comparables.
+        device: Le périphérique de calcul (cuda ou cpu).
+
+    Returns:
+        Un dictionnaire avec :
+            - "loss" : la moyenne des loss de batch, pondérée par leur taille ;
+            - "auroc" : l'AUROC image, calculée sur l'ensemble complet ;
+            - "scores" : la probabilité de défaut de chaque image (numpy) ;
+            - "labels" : les vraies étiquettes, dans le même ordre (numpy).
+    """
+    # eval() : les BatchNorm utilisent leurs statistiques mémorisées.
+    # no_grad() : aucun gradient calculé, puisqu'on mesure sans apprendre.
+    model.eval()
+
+    total_loss = 0.0
+    total_samples = 0
+    all_scores: list[torch.Tensor] = []
+    all_labels: list[torch.Tensor] = []
+
+    with torch.no_grad():
+        for images, labels in loader:
+            # Étiquettes gardées sur le CPU : elles sortent déjà du DataLoader
+            # sur le CPU, inutile de les ramener du GPU après coup.
+            all_labels.append(labels)
+
+            images = images.to(device, non_blocking=True)
+            labels = labels.to(device, non_blocking=True)
+
+            logits = model(images)
+            loss = criterion(logits, labels)
+
+            # Score de défaut : la probabilité de la classe 1 après softmax.
+            probs = torch.softmax(logits, dim=1)[:, 1]
+            all_scores.append(probs.cpu())
+
+            batch_size = images.size(0)
+            total_loss += loss.item() * batch_size
+            total_samples += batch_size
+
+    scores = torch.cat(all_scores).numpy()
+    labels_np = torch.cat(all_labels).numpy()
+    # AUROC calculée une seule fois sur l'ensemble complet : c'est une mesure
+    # de classement entre toutes les paires (défaut, normale). Par batch, elle
+    # serait indéfinie dès qu'un batch n'a qu'une classe.
+    auroc = float(roc_auc_score(labels_np, scores))
+
+    return {
+        "loss": total_loss / total_samples,
+        "auroc": auroc,
+        "scores": scores,
+        "labels": labels_np,
+    }
