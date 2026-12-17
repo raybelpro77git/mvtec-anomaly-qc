@@ -175,3 +175,69 @@ def evaluate(
         "scores": scores,
         "labels": labels_np,
     }
+
+
+def fit(
+    model: nn.Module,
+    train_loader: DataLoader,
+    val_loader: DataLoader,
+    criterion: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    device: torch.device,
+    *,
+    epochs: int,
+    freeze_backbone: bool = False,
+) -> list[dict]:
+    """Entraîne le modèle pendant plusieurs époques en le validant à chacune.
+
+    Args:
+        model: Le classifieur à entraîner, déjà sur device.
+        train_loader: Le DataLoader d'entraînement (mélangé).
+        val_loader: Le DataLoader de validation (non mélangé).
+        criterion: La loss, la même pour l'entraînement et la validation.
+        optimizer: L'optimiseur qui met à jour les poids entraînables.
+        device: Le périphérique de calcul (cuda ou cpu).
+        epochs: Le nombre d'époques à effectuer.
+        freeze_backbone: Si True, le backbone reste en mode eval pendant
+            l'entraînement (BatchNorm figées), seule la tête apprend.
+
+    Returns:
+        L'historique : une entrée par époque avec epoch, train_loss,
+        val_loss et val_auroc.
+    """
+    history: list[dict] = []
+
+    for epoch in range(1, epochs + 1):
+        # Étape 1 : un passage complet sur les données d'entraînement.
+        train_loss = train_one_epoch(
+            model=model,
+            loader=train_loader,
+            criterion=criterion,
+            optimizer=optimizer,
+            device=device,
+            freeze_backbone=freeze_backbone,
+        )
+
+        # Étape 2 : mesure sur la validation, sans mise à jour des poids.
+        val_metrics = evaluate(
+            model=model,
+            loader=val_loader,
+            criterion=criterion,
+            device=device,
+        )
+
+        history.append(
+            {
+                "epoch": epoch,
+                "train_loss": train_loss,
+                "val_loss": val_metrics["loss"],
+                "val_auroc": val_metrics["auroc"],
+            }
+        )
+        print(
+            f"Époque {epoch}/{epochs} : train_loss={train_loss:.4f} "
+            f"val_loss={val_metrics['loss']:.4f} "
+            f"val_auroc={val_metrics['auroc']:.4f}"
+        )
+
+    return history
