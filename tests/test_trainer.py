@@ -5,6 +5,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
+from anomaly_qc.training import trainer
 from anomaly_qc.training.trainer import compute_class_weights, evaluate
 
 
@@ -114,3 +115,56 @@ def test_evaluate_inverted_ranking() -> None:
     )
 
     assert metrics["auroc"] == 0.0
+
+
+def test_fit_stops_early_and_restores_best_weights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Vérifie la meilleure époque, l'arrêt anticipé et le rechargement.
+
+    train_one_epoch et evaluate sont remplacées par de fausses fonctions :
+    l'AUROC de chaque époque est écrite à l'avance, et chaque époque écrit
+    son numéro dans l'unique poids du modèle. Avec les AUROC ci-dessous,
+    patience=3 et epochs=10 : la meilleure époque est la 3, l'arrêt a lieu
+    à l'époque 6. Le poids final doit valoir 3 et non 6 : fit a recopié
+    puis rechargé les poids de la meilleure époque.
+    """
+    val_aurocs = [0.80, 0.90, 0.95, 0.90, 0.90, 0.90]
+    model = nn.Linear(1, 1, bias=False)
+    # Compteur partagé : evaluate ne reçoit pas le numéro de l'époque.
+    calls = {"epoch": 0}
+
+    def fake_train_one_epoch(model: nn.Module, **kwargs) -> float:
+        """Simule un entraînement : écrit le numéro de l'époque dans le poids."""
+        calls["epoch"] += 1
+        # no_grad : PyTorch interdit de modifier sur place un paramètre
+        # qui suit les gradients.
+        with torch.no_grad():
+            model.weight.fill_(calls["epoch"])
+        return 0.0
+
+    def fake_evaluate(**kwargs) -> dict:
+        """Renvoie l'AUROC prévue pour l'époque en cours ; ignore ses arguments."""
+        return {"loss": 0.1, "auroc": val_aurocs[calls["epoch"] - 1]}
+
+    # Remplacement dans le module trainer, là où fit cherche ces noms.
+    monkeypatch.setattr(trainer, "train_one_epoch", fake_train_one_epoch)
+    monkeypatch.setattr(trainer, "evaluate", fake_evaluate)
+
+    # None suffit : seules les fausses fonctions reçoivent ces arguments.
+    result = trainer.fit(
+        model=model,
+        train_loader=None,
+        val_loader=None,
+        criterion=None,
+        optimizer=None,
+        device=torch.device("cpu"),
+        epochs=10,
+        patience=3,
+    )
+
+    assert result["best_epoch"] == 3
+    assert result["epochs_run"] == 6
+    assert result["stopped_early"] is True
+    # 6 si le rechargement manquait ; une autre valeur si la copie était fausse.
+    assert model.weight.item() == 3.0
