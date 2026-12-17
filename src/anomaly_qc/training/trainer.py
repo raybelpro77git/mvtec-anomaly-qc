@@ -1,5 +1,6 @@
 """Entraînement du classifieur de la V1 : loss pondérée, époques, évaluation."""
 
+import copy
 from collections import Counter
 
 import torch
@@ -187,8 +188,16 @@ def fit(
     *,
     epochs: int,
     freeze_backbone: bool = False,
-) -> list[dict]:
-    """Entraîne le modèle pendant plusieurs époques en le validant à chacune.
+) -> dict:
+    """Entraîne le modèle en le validant à chaque époque, et garde le meilleur.
+
+    La meilleure époque est celle qui a l'AUROC de validation la plus haute ;
+    à AUROC égale, celle qui a la loss de validation la plus basse. Cette
+    deuxième règle compte parce que l'AUROC atteint vite 1.0 et ne peut plus
+    départager les époques, alors que la loss continue d'évoluer.
+
+    En sortie, le modèle contient les poids de la meilleure époque, et non
+    ceux de la dernière.
 
     Args:
         model: Le classifieur à entraîner, déjà sur device.
@@ -197,15 +206,29 @@ def fit(
         criterion: La loss, la même pour l'entraînement et la validation.
         optimizer: L'optimiseur qui met à jour les poids entraînables.
         device: Le périphérique de calcul (cuda ou cpu).
-        epochs: Le nombre d'époques à effectuer.
+        epochs: Le nombre d'époques à effectuer, au moins 1.
         freeze_backbone: Si True, le backbone reste en mode eval pendant
             l'entraînement (BatchNorm figées), seule la tête apprend.
 
     Returns:
-        L'historique : une entrée par époque avec epoch, train_loss,
-        val_loss et val_auroc.
+        Un dictionnaire avec :
+            - "history" : une entrée par époque (epoch, train_loss,
+              val_loss, val_auroc) ;
+            - "best_epoch" : le numéro de la meilleure époque ;
+            - "best_val_auroc" : son AUROC de validation ;
+            - "best_val_loss" : sa loss de validation.
+
+    Raises:
+        ValueError: Si epochs est inférieur à 1.
     """
+    if epochs < 1:
+        raise ValueError(f"epochs doit valoir au moins 1, reçu {epochs}.")
+
     history: list[dict] = []
+    best_val_auroc = -1.0
+    best_val_loss = float("inf")
+    best_epoch = 0
+    best_weights: dict | None = None
 
     for epoch in range(1, epochs + 1):
         # Étape 1 : un passage complet sur les données d'entraînement.
@@ -225,19 +248,48 @@ def fit(
             criterion=criterion,
             device=device,
         )
+        val_loss = val_metrics["loss"]
+        val_auroc = val_metrics["auroc"]
 
         history.append(
             {
                 "epoch": epoch,
                 "train_loss": train_loss,
-                "val_loss": val_metrics["loss"],
-                "val_auroc": val_metrics["auroc"],
+                "val_loss": val_loss,
+                "val_auroc": val_auroc,
             }
         )
+
+        # Étape 3 : garder les poids si l'époque est la meilleure jusqu'ici.
+        # == entre floats : deux AUROC égales en théorie peuvent différer au
+        # dernier chiffre (somme de floats dans sklearn). Sans conséquence ici :
+        # on départagerait alors sur un écart d'arrondi au lieu de la loss,
+        # entre deux époques quasi identiques.
+        is_better = val_auroc > best_val_auroc or (
+            val_auroc == best_val_auroc and val_loss < best_val_loss
+        )
+        if is_better:
+            best_val_auroc = val_auroc
+            best_val_loss = val_loss
+            best_epoch = epoch
+            # deepcopy : state_dict() renvoie des références vers les poids,
+            # qui continueraient de changer pendant les époques suivantes.
+            best_weights = copy.deepcopy(model.state_dict())
+
+        marker = " *" if is_better else ""
         print(
             f"Époque {epoch}/{epochs} : train_loss={train_loss:.4f} "
-            f"val_loss={val_metrics['loss']:.4f} "
-            f"val_auroc={val_metrics['auroc']:.4f}"
+            f"val_loss={val_loss:.4f} val_auroc={val_auroc:.4f}{marker}"
         )
 
-    return history
+    # Étape 4 : le modèle repart avec les poids de la meilleure époque.
+    # best_weights ne peut pas être None : epochs >= 1, et la première époque
+    # bat toujours l'AUROC initiale de -1.
+    model.load_state_dict(best_weights)
+
+    return {
+        "history": history,
+        "best_epoch": best_epoch,
+        "best_val_auroc": best_val_auroc,
+        "best_val_loss": best_val_loss,
+    }
