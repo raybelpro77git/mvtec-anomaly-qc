@@ -2,7 +2,10 @@
 
 from pathlib import Path
 
-from anomaly_qc.tracking import file_sha256, git_info
+import mlflow
+import pytest
+
+from anomaly_qc.tracking import file_sha256, git_info, log_training_run
 
 
 def test_file_sha256_known_vector(tmp_path: Path) -> None:
@@ -34,3 +37,51 @@ def test_git_info_format() -> None:
     assert len(info["commit"]) == 40
     assert set(info["commit"]) <= set("0123456789abcdef")
     assert isinstance(info["dirty"], bool)
+
+
+def test_log_training_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Vérifie que params, tags et métriques se relisent depuis MLflow.
+
+    La base MLflow est temporaire : le vrai mlflow.db n'est jamais touché.
+    Elle passe par la variable d'environnement, que pytest restaure après le
+    test, et non par set_tracking_uri, un réglage global qui resterait actif
+    pour la suite de la session. Les courbes sont relues avec
+    get_metric_history : data.metrics ne garde que la dernière valeur.
+    """
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'mlflow.db'}")
+
+    history = [
+        {"epoch": 1, "train_loss": 0.6, "val_loss": 0.5, "val_auroc": 0.8},
+        {"epoch": 2, "train_loss": 0.4, "val_loss": 0.3, "val_auroc": 0.9},
+    ]
+    result = {
+        "history": history,
+        "best_epoch": 2,
+        "best_val_auroc": 0.9,
+        "best_val_loss": 0.3,
+        "epochs_run": 2,
+    }
+    params = {"lr": 1e-3, "epochs": 2, "freeze_backbone": True}
+    tags = {"category": "bottle", "git_dirty": False}
+
+    with mlflow.start_run() as run:
+        log_training_run(result, params=params, tags=tags)
+    run_id = run.info.run_id
+
+    logged = mlflow.get_run(run_id)
+
+    # MLflow stocke params et tags en texte.
+    assert logged.data.params["lr"] == "0.001"
+    assert logged.data.params["epochs"] == "2"
+    assert logged.data.params["freeze_backbone"] == "True"
+    assert logged.data.tags["category"] == "bottle"
+    assert logged.data.tags["git_dirty"] == "False"
+
+    # == entre floats est sûr ici : la valeur est stockée telle quelle.
+    assert logged.data.metrics["best_epoch"] == 2.0
+    assert logged.data.metrics["best_val_auroc"] == 0.9
+    assert logged.data.metrics["best_val_loss"] == 0.3
+    assert logged.data.metrics["epochs_run"] == 2.0
+
+    auroc_points = mlflow.MlflowClient().get_metric_history(run_id, "val_auroc")
+    assert [(m.step, m.value) for m in auroc_points] == [(1, 0.8), (2, 0.9)]

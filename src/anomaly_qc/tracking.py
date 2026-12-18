@@ -3,6 +3,9 @@
 import hashlib
 import subprocess
 from pathlib import Path
+from typing import Any
+
+import mlflow
 
 
 def file_sha256(path: str | Path) -> str:
@@ -67,3 +70,46 @@ def git_info() -> dict[str, str | bool]:
     dirty = bool(_run_git("status", "--porcelain"))
 
     return {"commit": commit, "dirty": dirty}
+
+
+def log_training_run(
+    result: dict[str, Any],
+    *,
+    params: dict[str, Any],
+    tags: dict[str, Any],
+) -> None:
+    """Enregistre un entraînement dans le run MLflow en cours.
+
+    Le run doit être ouvert par l'appelant (with mlflow.start_run(...)) :
+    les fonctions mlflow.log_* écrivent dans le run actif. params et tags sont
+    nommés : ils ont le même type, et les inverser passerait sans erreur.
+    MLflow stocke params et tags en texte : True devient "True".
+
+    Args:
+        result: Le dictionnaire renvoyé par train_fold (ou fit) : history,
+            best_epoch, best_val_auroc, best_val_loss, epochs_run.
+        params: Les réglages choisis avant l'entraînement (lr, epochs, seed…).
+        tags: Les étiquettes pour filtrer et tracer les runs (category,
+            held_out, split_sha256, git_commit, git_dirty…).
+    """
+    mlflow.log_params(params)
+    mlflow.set_tags(tags)
+
+    # Une entrée par époque : toutes ses métriques sauf le numéro, qui sert
+    # de step. Une métrique ajoutée un jour à l'historique de fit sera
+    # enregistrée sans modifier cette fonction.
+    for entry in result["history"]:
+        metrics = {key: value for key, value in entry.items() if key != "epoch"}
+        mlflow.log_metrics(metrics, step=entry["epoch"])
+
+    # Métriques de résumé, sans step : celles du modèle réellement gardé. La
+    # dernière valeur de val_auroc serait celle de la dernière époque, pas
+    # forcément de la meilleure.
+    mlflow.log_metrics(
+        {
+            "best_epoch": result["best_epoch"],
+            "best_val_auroc": result["best_val_auroc"],
+            "best_val_loss": result["best_val_loss"],
+            "epochs_run": result["epochs_run"],
+        }
+    )
