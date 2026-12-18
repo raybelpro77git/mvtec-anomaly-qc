@@ -6,11 +6,13 @@ demande pour PyTorch.
 """
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
+import torch
 from PIL import Image
 from torch.utils.data import Dataset
-from collections.abc import Callable
+
 
 def load_samples(split_path: Path, set_names: list[str]) -> list[tuple[str, int]]:
     """Lit un fold et renvoie les couples (chemin, étiquette) des ensembles demandés.
@@ -66,7 +68,12 @@ class MVTecDataset(Dataset):
         transform: Transformation appliquée à chaque image, ou None.
     """
 
-    def __init__(self, root: str | Path, samples: list[tuple[str, int]], transform: Callable | None = None):
+    def __init__(
+        self,
+        root: str | Path,
+        samples: list[tuple[str, int]],
+        transform: Callable | None = None,
+    ):
         # Seuls les chemins sont gardés en mémoire : une image décodée pèse
         # environ 3 Mo, et charger tout le dataset d'avance saturerait la RAM.
         # Conversion immédiate : avec un str, l'opérateur / de __getitem__
@@ -80,7 +87,7 @@ class MVTecDataset(Dataset):
         """Renvoie le nombre d'images."""
         return len(self.samples)
 
-    def __getitem__(self, idx: int)-> tuple[torch.Tensor | Image.Image, int]::
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor | Image.Image, int]:
         """Charge l'image numéro idx et renvoie (image, étiquette).
 
         Args:
