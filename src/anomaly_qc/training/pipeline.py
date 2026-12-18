@@ -1,11 +1,17 @@
 """Pipeline d'entraînement de la V1 : DataLoaders et entraînement d'un fold."""
 
 from pathlib import Path
+from typing import Any
 
+import torch
+from torch import nn
 from torch.utils.data import DataLoader
 
-from anomaly_qc.data.dataset import MVTecDataset
+from anomaly_qc.data.dataset import MVTecDataset, load_samples
 from anomaly_qc.data.transforms import build_transforms
+from anomaly_qc.models.classifier import build_classifier
+from anomaly_qc.training.seed import set_seed
+from anomaly_qc.training.trainer import compute_class_weights, fit
 
 
 def build_loaders(
@@ -61,3 +67,90 @@ def build_loaders(
     )
 
     return train_loader, val_loader
+
+
+def train_fold(
+    root: str | Path,
+    split_path: str | Path,
+    *,
+    seed: int,
+    device: torch.device,
+    epochs: int = 20,
+    patience: int = 5,
+    lr: float = 1e-4,
+    batch_size: int = 32,
+    num_workers: int = 4,
+    freeze_backbone: bool = False,
+) -> dict[str, Any]:
+    """Entraîne le classifieur de la V1 sur un fold, avec une seed donnée.
+
+    Enchaîne : seed, samples du fold, poids de classes, DataLoaders, modèle,
+    optimiseur, puis fit. La seed est fixée en tout premier : elle détermine
+    une suite de tirages, et toute opération aléatoire placée avant la
+    décalerait.
+
+    Les valeurs par défaut sont la configuration principale de la V1 : un
+    fine-tuning complet, la baseline supervisée la plus forte, pour une
+    comparaison loyale avec la V2. Le backbone gelé (freeze_backbone=True,
+    lr=1e-3) est une ablation lancée sur les mêmes folds et seeds.
+
+    Args:
+        root: Racine du dataset, à laquelle les chemins du split sont relatifs.
+        split_path: Le fichier JSON du fold.
+        seed: La seed du run ; à choisir explicitement, pas de valeur par défaut.
+        device: Le périphérique de calcul ; pin_memory en découle.
+        epochs: Le nombre maximal d'époques.
+        patience: Le nombre d'époques sans amélioration avant l'arrêt.
+        lr: Le taux d'apprentissage d'Adam. 1e-4 pour un fine-tuning complet :
+            assez faible pour ajuster le backbone sans effacer ce qu'il a
+            appris sur ImageNet. Avec freeze_backbone=True, seule la tête part
+            de zéro et 1e-3 convient mieux.
+        batch_size: Le nombre d'images par batch.
+        num_workers: Le nombre de processus de chargement des images.
+        freeze_backbone: Si True, seule la tête fc apprend, et le modèle reste
+            en mode eval pendant l'entraînement. False par défaut : tout le
+            réseau apprend.
+
+    Returns:
+        Un dictionnaire avec "model" (le classifieur avec les poids de la
+        meilleure époque) et toutes les clés renvoyées par fit : history,
+        best_epoch, best_val_auroc, best_val_loss, epochs_run, stopped_early.
+    """
+    set_seed(seed)
+
+    train_samples = load_samples(split_path, ["train_normal", "train_defect"])
+    val_samples = load_samples(split_path, ["val_normal", "val_defect"])
+
+    train_loader, val_loader = build_loaders(
+        root,
+        train_samples=train_samples,
+        val_samples=val_samples,
+        batch_size=batch_size,
+        num_workers=num_workers,
+        pin_memory=device.type == "cuda",
+    )
+
+    model = build_classifier(freeze_backbone=freeze_backbone).to(device)
+    weights = compute_class_weights(train_samples).to(device)
+    criterion = nn.CrossEntropyLoss(weight=weights)
+    # Seuls les paramètres entraînables : avec un backbone gelé, Adam ne garde
+    # pas d'états inutiles pour les 11 millions de poids qui ne bougent pas.
+    optimizer = torch.optim.Adam(
+        [p for p in model.parameters() if p.requires_grad], lr=lr
+    )
+
+    result = fit(
+        model=model,
+        train_loader=train_loader,
+        val_loader=val_loader,
+        criterion=criterion,
+        optimizer=optimizer,
+        device=device,
+        epochs=epochs,
+        patience=patience,
+        # Indispensable : sans lui, fit mettrait le modèle en train() et les
+        # BatchNorm du backbone "gelé" changeraient quand même.
+        freeze_backbone=freeze_backbone,
+    )
+
+    return {"model": model, **result}
