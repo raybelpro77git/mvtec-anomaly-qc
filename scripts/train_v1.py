@@ -7,6 +7,17 @@ sur le paquet anomaly_qc pour l'entraînement et le suivi MLflow.
 import argparse
 from pathlib import Path
 
+import mlflow
+import torch
+
+from anomaly_qc.tracking import file_sha256, git_info, log_training_run
+from anomaly_qc.training.pipeline import evaluate_fold, train_fold
+
+# Racine du dépôt, calculée depuis ce fichier et non depuis le dossier du
+# terminal : les chemins par défaut et la base MLflow sont les mêmes quel que
+# soit l'endroit d'où le script est lancé.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
 
 def parse_args() -> argparse.Namespace:
     """Lit les options de la ligne de commande."""
@@ -18,12 +29,14 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--root",
-        default="data/mvtec_ad",
+        type=Path,
+        default=REPO_ROOT / "data" / "mvtec_ad",
         help="Dossier racine des images MVTec AD.",
     )
     parser.add_argument(
         "--splits-dir",
-        default="splits",
+        type=Path,
+        default=REPO_ROOT / "splits",
         help="Dossier contenant les fichiers JSON des folds.",
     )
     parser.add_argument(
@@ -98,6 +111,20 @@ def main() -> None:
     """Prépare la configuration et affiche les runs prévus."""
     args = parse_args()
 
+    # Base MLflow à la racine du dépôt, toujours la même.
+    tracking_uri = f"sqlite:///{REPO_ROOT / 'mlflow.db'}"
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(args.experiment)
+    print(f"Base MLflow : {tracking_uri}")
+
+    git = git_info()
+    print(f"Commit git : {git['commit'][:8]}")
+    if git["dirty"]:
+        print(
+            "ATTENTION : des fichiers suivis ont été modifiés sans être commités. "
+            "Les runs ne seront pas parfaitement traçables."
+        )
+
     # Un seul dict : passé à train_fold ET enregistré dans MLflow, pour que
     # les params enregistrés soient forcément ceux qui ont servi.
     config = {
@@ -109,11 +136,41 @@ def main() -> None:
     print(f"Configuration : {config}")
     print(f"Expérience MLflow : {args.experiment}\n")
 
-    runs = plan_runs(args.splits_dir, args.categories, args.seeds)
-    for i, (category, fold_path, seed) in enumerate(runs, start=1):
-        print(f"[{i}/{len(runs)}] {category} / {fold_path.stem} / seed {seed}")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Device : {device}\n")
 
-    print(f"\n{len(runs)} runs prévus.")
+    runs = plan_runs(args.splits_dir, args.categories, args.seeds)
+
+    for i, (category, fold_path, seed) in enumerate(runs, start=1):
+        run_name = f"{category}-{fold_path.stem}-seed{seed}"
+        with mlflow.start_run(run_name=run_name):
+            result = train_fold(
+                args.root, fold_path, seed=seed, device=device, **config
+            )
+            test_scores = evaluate_fold(
+                result["model"], args.root, fold_path, device=device
+            )
+            log_training_run(
+                result,
+                params={**config, "seed": seed},
+                tags={
+                    "category": category,
+                    "held_out": fold_path.stem.removeprefix("fold_"),
+                    "split_sha256": file_sha256(fold_path),
+                    "git_commit": git["commit"],
+                    "git_dirty": git["dirty"],
+                },
+            )
+            mlflow.log_metrics(test_scores)
+
+        print(
+            f"[{i}/{len(runs)}] {category} / {fold_path.stem} / seed {seed} : "
+            f"val {result['best_val_auroc']:.3f}, "
+            f"seen {test_scores['test_seen_auroc']:.3f}, "
+            f"unseen {test_scores['test_unseen_auroc']:.3f}"
+        )
+
+    print(f"\n{len(runs)} runs terminés.")
 
 
 if __name__ == "__main__":
