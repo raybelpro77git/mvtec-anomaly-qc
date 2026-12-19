@@ -10,7 +10,13 @@ from pathlib import Path
 import mlflow
 import torch
 
-from anomaly_qc.tracking import file_sha256, git_info, log_predictions, log_training_run
+from anomaly_qc.tracking import (
+    file_sha256,
+    git_info,
+    log_model_weights,
+    log_predictions,
+    log_training_run,
+)
 from anomaly_qc.training.pipeline import evaluate_fold, train_fold
 
 # Racine du dépôt, calculée depuis ce fichier et non depuis le dossier du
@@ -176,6 +182,7 @@ def main() -> None:
             )
             mlflow.log_metrics(test_scores)
             log_predictions(predictions)
+            log_model_weights(result["model"])
 
         print(
             f"[{i}/{len(runs)}] {category} / {fold_path.stem} / seed {seed} : "

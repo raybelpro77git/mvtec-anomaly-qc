@@ -5,8 +5,32 @@ from pathlib import Path
 import mlflow
 import pandas as pd
 import pytest
+import torch
+from torch import nn
 
-from anomaly_qc.tracking import file_sha256, git_info, log_predictions, log_training_run
+from anomaly_qc.tracking import (
+    file_sha256,
+    git_info,
+    log_model_weights,
+    log_predictions,
+    log_training_run,
+)
+
+
+@pytest.fixture
+def mlflow_experiment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Crée une expérience MLflow dans une base et un dossier temporaires.
+
+    Sans artifact_location, MLflow écrirait les artefacts dans le mlruns/ du
+    dossier courant, c'est-à-dire dans le vrai dépôt. La base passe par la
+    variable d'environnement, que pytest restaure après le test.
+
+    Returns:
+        L'identifiant de l'expérience, à passer à mlflow.start_run.
+    """
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'mlflow.db'}")
+    artifact_location = (tmp_path / "artifacts").as_uri()
+    return mlflow.create_experiment("test", artifact_location=artifact_location)
 
 
 def test_file_sha256_known_vector(tmp_path: Path) -> None:
@@ -88,23 +112,12 @@ def test_log_training_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     assert [(m.step, m.value) for m in auroc_points] == [(1, 0.8), (2, 0.9)]
 
 
-def test_log_predictions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_log_predictions(tmp_path: Path, mlflow_experiment: str) -> None:
     """Vérifie que les prédictions enregistrées en CSV se relisent à l'identique.
 
-    La base et le dossier d'artefacts sont temporaires : sans
-    artifact_location, MLflow écrirait le fichier dans le mlruns/ du dossier
-    courant, c'est-à-dire dans le vrai dépôt. Les scores 0,25 et 0,75 s'écrivent
-    exactement en texte, d'où une comparaison directe après relecture du CSV.
+    Les scores 0,25 et 0,75 s'écrivent exactement en texte, d'où une
+    comparaison directe après relecture du CSV.
     """
-    tracking_uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", tracking_uri)
-
-    # Dossier d'artefacts temporaire pour ne rien écrire dans le vrai mlruns/.
-    artifact_location = (tmp_path / "artifacts").as_uri()
-    experiment_id = mlflow.create_experiment(
-        "test", artifact_location=artifact_location
-    )
-
     predictions = [
         {
             "set": "test_seen",
@@ -120,7 +133,7 @@ def test_log_predictions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         },
     ]
 
-    with mlflow.start_run(experiment_id=experiment_id) as run:
+    with mlflow.start_run(experiment_id=mlflow_experiment) as run:
         log_predictions(predictions)
         run_id = run.info.run_id
 
@@ -132,3 +145,34 @@ def test_log_predictions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     df = pd.read_csv(downloaded_path)
 
     assert df.to_dict("records") == predictions
+
+
+def test_log_model_weights(tmp_path: Path, mlflow_experiment: str) -> None:
+    """Vérifie que les poids enregistrés se rechargent à l'identique.
+
+    Le modèle de départ et celui qui recharge ont des poids aléatoires
+    différents : si le rechargement ne faisait rien, la comparaison finale
+    échouerait. Un petit nn.Linear suffit, le mécanisme est le même que
+    pour le ResNet.
+    """
+    model = nn.Linear(4, 2)
+
+    with mlflow.start_run(experiment_id=mlflow_experiment) as run:
+        log_model_weights(model)
+    run_id = run.info.run_id
+
+    downloaded_path = mlflow.artifacts.download_artifacts(
+        run_id=run_id,
+        artifact_path="model_state_dict.pt",
+        dst_path=str(tmp_path / "downloaded"),
+    )
+
+    reloaded = nn.Linear(4, 2)
+    # Garde-fou : sans poids différents au départ, le test ne prouverait rien.
+    assert not torch.equal(reloaded.weight, model.weight)
+
+    reloaded.load_state_dict(torch.load(downloaded_path, map_location="cpu"))
+
+    assert reloaded.state_dict().keys() == model.state_dict().keys()
+    for key in model.state_dict():
+        assert torch.equal(reloaded.state_dict()[key], model.state_dict()[key])

@@ -8,6 +8,8 @@ from typing import Any
 
 import mlflow
 import pandas as pd
+import torch
+from torch import nn
 
 
 def file_sha256(path: str | Path) -> str:
@@ -134,4 +136,25 @@ def log_predictions(predictions: list[dict[str, Any]]) -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
         path = Path(tmp_dir) / "test_predictions.csv"
         pd.DataFrame(predictions).to_csv(path, index=False)
+        mlflow.log_artifact(path)
+
+
+def log_model_weights(model: nn.Module) -> None:
+    """Enregistre les poids du modèle dans le run MLflow en cours.
+
+    Seul le state_dict est sauvegardé (model_state_dict.pt), pas le modèle
+    entier : torch.save(model) enregistrerait la classe Python elle-même, et
+    le fichier ne se rechargerait qu'avec exactement le même code. Pour
+    recharger : build_classifier(), puis model.load_state_dict(torch.load(
+    path, map_location="cpu")). map_location="cpu" permet de recharger sur
+    une machine sans GPU des poids sauvegardés depuis le GPU.
+
+    Args:
+        model: Le modèle entraîné, avec les poids de sa meilleure époque.
+    """
+    # Même principe que log_predictions : un fichier temporaire, que MLflow
+    # copie dans les artefacts du run.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        path = Path(tmp_dir) / "model_state_dict.pt"
+        torch.save(model.state_dict(), path)
         mlflow.log_artifact(path)
