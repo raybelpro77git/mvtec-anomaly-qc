@@ -1,4 +1,4 @@
-"""Pipeline d'entraînement de la V1 : DataLoaders et entraînement d'un fold."""
+"""Pipeline de la V1 : DataLoaders, entraînement d'un fold et évaluation."""
 
 from pathlib import Path
 from typing import Any
@@ -11,7 +11,7 @@ from anomaly_qc.data.dataset import MVTecDataset, load_samples
 from anomaly_qc.data.transforms import build_transforms
 from anomaly_qc.models.classifier import build_classifier
 from anomaly_qc.training.seed import set_seed
-from anomaly_qc.training.trainer import compute_class_weights, fit
+from anomaly_qc.training.trainer import compute_class_weights, evaluate, fit
 
 
 def build_loaders(
@@ -154,3 +154,57 @@ def train_fold(
     )
 
     return {"model": model, **result}
+
+
+def evaluate_fold(
+    model: nn.Module,
+    root: str | Path,
+    split_path: str | Path,
+    *,
+    device: torch.device,
+    batch_size: int = 32,
+    num_workers: int = 4,
+) -> dict[str, float]:
+    """Mesure l'AUROC du modèle entraîné sur les deux ensembles de test du fold.
+
+    test_seen contient des défauts des types vus à l'entraînement ;
+    test_unseen, le type retiré du fold. L'AUROC sur test_unseen est la
+    métrique principale de la V1 : elle mesure la détection d'un défaut
+    jamais vu, la limite qu'une approche supervisée est censée révéler.
+
+    Args:
+        model: Le classifieur entraîné, déjà sur device.
+        root: Racine du dataset, à laquelle les chemins du split sont relatifs.
+        split_path: Le fichier JSON du fold.
+        device: Le périphérique de calcul ; pin_memory en découle.
+        batch_size: Le nombre d'images par batch.
+        num_workers: Le nombre de processus de chargement des images.
+
+    Returns:
+        {"test_seen_auroc": ..., "test_unseen_auroc": ...}.
+    """
+    # Sans poids de classes : sur le test, seule l'AUROC compte, et la loss
+    # n'est calculée que parce qu'evaluate en a besoin.
+    criterion = nn.CrossEntropyLoss()
+    # Créés une seule fois, communs aux deux ensembles.
+    transforms = build_transforms(train=False)
+    pin_memory = device.type == "cuda"
+
+    results: dict[str, float] = {}
+    for set_name in ("test_seen", "test_unseen"):
+        samples = load_samples(split_path, [set_name])
+        dataset = MVTecDataset(root, samples, transforms)
+        # Sans mélange : les scores doivent rester dans l'ordre des samples.
+        loader = DataLoader(
+            dataset,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=num_workers,
+            pin_memory=pin_memory,
+        )
+        metrics = evaluate(
+            model=model, loader=loader, criterion=criterion, device=device
+        )
+        results[f"{set_name}_auroc"] = metrics["auroc"]
+
+    return results

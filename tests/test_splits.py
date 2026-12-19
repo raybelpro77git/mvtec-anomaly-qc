@@ -1,7 +1,10 @@
 """Tests du découpage MVTec AD : partition, reproductibilité et absence de fuite.
 
 Deux familles de tests :
-- les tests du code (split_files, build_fold), sur des données synthétiques ;
+- les tests du code (split_files, assign_roles, build_fold), sur des données
+  synthétiques. Ceux d'assign_roles vérifient aussi le découpage par source :
+  test/good est réparti entre entraînement, validation et test, et train/good
+  ne va jamais au test, pour éviter le raccourci "dossier test/ = défaut" ;
 - les tests des fichiers de splits/ réellement commités, qui tournent aussi
   dans la CI puisque les JSON sont versionnés (les images, elles, ne le sont pas).
 """
@@ -202,3 +205,58 @@ def test_committed_split_has_no_leakage(split_path: Path) -> None:
     # 3. Le type retiré n'apparaît que dans test_unseen
     seen_pools = data["train_defect"] + data["val_defect"] + data["test_seen"]
     assert all(f"/test/{held_out}/" not in path for path in seen_pools)
+
+    # 4. Découpage par source (raccourci du 18/12/2026) : au test, les
+    # normales viennent toutes de test/good, prises dans les mêmes conditions
+    # que les défauts. À l'entraînement, il y en a aussi, pour que le dossier
+    # ne prédise plus l'étiquette ; en validation, pour qu'elle puisse
+    # révéler un raccourci.
+    test_normals = [
+        path for path in data["test_seen"] + data["test_unseen"] if "/good/" in path
+    ]
+    assert all("/test/good/" in path for path in test_normals)
+    assert any("/test/good/" in path for path in data["train_normal"])
+    assert any("/test/good/" in path for path in data["val_normal"])
+
+
+def test_assign_roles_splits_good_by_source(fake_mvtec_multi: Path) -> None:
+    """test/good est découpé entre les rôles ; train/good n'est jamais au test.
+
+    Garde-fou du raccourci mesuré le 18/12/2026 : avec des normales venues
+    seulement de train/ et des défauts venus de test/, le classifieur de la V1
+    reconnaissait le dossier, pas le défaut (validation 1,00, test_seen 0,59).
+    Si test/good repartait entièrement au test, ce test échouerait.
+
+    Effectifs attendus, pour 10 images de train/good et 4 de test/good :
+        - train/good : 2 en validation (round(10 × 0,2)), 8 en entraînement ;
+        - test/good : 1 en validation (round(4 × 0,2)), 2 au test
+          (round(4 × 0,4)), 1 en entraînement.
+
+    Args:
+        fake_mvtec_multi: Racine du mini dataset à trois types de défauts.
+    """
+    roles = assign_roles(fake_mvtec_multi, "toy", seed=42)
+    train_normal = roles["train_normal"]
+    val_normal = roles["val_normal"]
+    test_good = roles["test_good"]
+
+    # 1. Le test ne contient que des normales de test/, prises dans les mêmes
+    # conditions que les défauts.
+    assert all("/test/good/" in path for path in test_good)
+
+    # 2 et 3. Les normales de test/ sont présentes à l'entraînement et en
+    # validation, dans les proportions prévues. On compte dans le résultat
+    # d'assign_roles, sans refaire le découpage.
+    assert sum("/test/good/" in path for path in train_normal) == 1
+    assert sum("/test/good/" in path for path in val_normal) == 1
+    assert len(test_good) == 2
+    assert len(train_normal) == 9
+    assert len(val_normal) == 3
+
+    # 4. Chaque normale a exactement un rôle : aucun doublon, aucune perte.
+    all_normals = train_normal + val_normal + test_good
+    assert len(all_normals) == len(set(all_normals))
+    expected = {f"toy/train/good/{i:03d}.png" for i in range(10)} | {
+        f"toy/test/good/{i:03d}.png" for i in range(4)
+    }
+    assert set(all_normals) == expected
