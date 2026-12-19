@@ -2,10 +2,12 @@
 
 import hashlib
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import mlflow
+import pandas as pd
 
 
 def file_sha256(path: str | Path) -> str:
@@ -113,3 +115,23 @@ def log_training_run(
             "epochs_run": result["epochs_run"],
         }
     )
+
+
+def log_predictions(predictions: list[dict[str, Any]]) -> None:
+    """Enregistre les prédictions de test dans le run MLflow en cours.
+
+    Une ligne par image (set, path, label, score), dans le fichier
+    test_predictions.csv attaché au run. Les intervalles de confiance par
+    bootstrap et le choix du seuil (V3) se calculent à partir de ce fichier,
+    sans réentraîner.
+
+    Args:
+        predictions: La liste renvoyée par evaluate_fold, une ligne par image.
+    """
+    # log_artifact copie un fichier déjà sur le disque : on l'écrit dans un
+    # dossier temporaire, supprimé à la sortie du with, une fois que MLflow a
+    # fait sa propre copie.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        path = Path(tmp_dir) / "test_predictions.csv"
+        pd.DataFrame(predictions).to_csv(path, index=False)
+        mlflow.log_artifact(path)

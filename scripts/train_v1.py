@@ -10,7 +10,7 @@ from pathlib import Path
 import mlflow
 import torch
 
-from anomaly_qc.tracking import file_sha256, git_info, log_training_run
+from anomaly_qc.tracking import file_sha256, git_info, log_predictions, log_training_run
 from anomaly_qc.training.pipeline import evaluate_fold, train_fold
 
 # Racine du dépôt, calculée depuis ce fichier et non depuis le dossier du
@@ -108,12 +108,25 @@ def plan_runs(
 
 
 def main() -> None:
-    """Prépare la configuration et affiche les runs prévus."""
+    """Entraîne, évalue et enregistre dans MLflow chaque run prévu.
+
+    Un run par fold et par seed. La version du code (commit git) est lue une
+    seule fois, avant la boucle, et un avertissement s'affiche si des
+    fichiers suivis ont des modifications non commitées.
+    """
     args = parse_args()
 
     # Base MLflow à la racine du dépôt, toujours la même.
     tracking_uri = f"sqlite:///{REPO_ROOT / 'mlflow.db'}"
     mlflow.set_tracking_uri(tracking_uri)
+    # Expérience créée avec un dossier d'artefacts explicite : par défaut,
+    # MLflow le place dans mlruns/ du dossier du terminal, et les artefacts
+    # (prédictions, poids) atterriraient hors du dépôt selon l'endroit d'où
+    # le script est lancé.
+    if mlflow.get_experiment_by_name(args.experiment) is None:
+        mlflow.create_experiment(
+            args.experiment, artifact_location=(REPO_ROOT / "mlruns").as_uri()
+        )
     mlflow.set_experiment(args.experiment)
     print(f"Base MLflow : {tracking_uri}")
 
@@ -147,7 +160,7 @@ def main() -> None:
             result = train_fold(
                 args.root, fold_path, seed=seed, device=device, **config
             )
-            test_scores = evaluate_fold(
+            test_scores, predictions = evaluate_fold(
                 result["model"], args.root, fold_path, device=device
             )
             log_training_run(
@@ -162,6 +175,7 @@ def main() -> None:
                 },
             )
             mlflow.log_metrics(test_scores)
+            log_predictions(predictions)
 
         print(
             f"[{i}/{len(runs)}] {category} / {fold_path.stem} / seed {seed} : "

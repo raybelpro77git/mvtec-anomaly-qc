@@ -3,9 +3,10 @@
 from pathlib import Path
 
 import mlflow
+import pandas as pd
 import pytest
 
-from anomaly_qc.tracking import file_sha256, git_info, log_training_run
+from anomaly_qc.tracking import file_sha256, git_info, log_predictions, log_training_run
 
 
 def test_file_sha256_known_vector(tmp_path: Path) -> None:
@@ -85,3 +86,49 @@ def test_log_training_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
     auroc_points = mlflow.MlflowClient().get_metric_history(run_id, "val_auroc")
     assert [(m.step, m.value) for m in auroc_points] == [(1, 0.8), (2, 0.9)]
+
+
+def test_log_predictions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Vérifie que les prédictions enregistrées en CSV se relisent à l'identique.
+
+    La base et le dossier d'artefacts sont temporaires : sans
+    artifact_location, MLflow écrirait le fichier dans le mlruns/ du dossier
+    courant, c'est-à-dire dans le vrai dépôt. Les scores 0,25 et 0,75 s'écrivent
+    exactement en texte, d'où une comparaison directe après relecture du CSV.
+    """
+    tracking_uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", tracking_uri)
+
+    # Dossier d'artefacts temporaire pour ne rien écrire dans le vrai mlruns/.
+    artifact_location = (tmp_path / "artifacts").as_uri()
+    experiment_id = mlflow.create_experiment(
+        "test", artifact_location=artifact_location
+    )
+
+    predictions = [
+        {
+            "set": "test_seen",
+            "path": "carpet/test/good/000.png",
+            "label": 0,
+            "score": 0.25,
+        },
+        {
+            "set": "test_unseen",
+            "path": "carpet/test/cut/003.png",
+            "label": 1,
+            "score": 0.75,
+        },
+    ]
+
+    with mlflow.start_run(experiment_id=experiment_id) as run:
+        log_predictions(predictions)
+        run_id = run.info.run_id
+
+    downloaded_path = mlflow.artifacts.download_artifacts(
+        run_id=run_id,
+        artifact_path="test_predictions.csv",
+        dst_path=str(tmp_path / "downloaded"),
+    )
+    df = pd.read_csv(downloaded_path)
+
+    assert df.to_dict("records") == predictions

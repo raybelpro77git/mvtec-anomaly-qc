@@ -164,13 +164,18 @@ def evaluate_fold(
     device: torch.device,
     batch_size: int = 32,
     num_workers: int = 4,
-) -> dict[str, float]:
-    """Mesure l'AUROC du modèle entraîné sur les deux ensembles de test du fold.
+) -> tuple[dict[str, float], list[dict[str, Any]]]:
+    """Évalue le modèle entraîné sur les deux ensembles de test du fold.
 
     test_seen contient des défauts des types vus à l'entraînement ;
     test_unseen, le type retiré du fold. L'AUROC sur test_unseen est la
     métrique principale de la V1 : elle mesure la détection d'un défaut
     jamais vu, la limite qu'une approche supervisée est censée révéler.
+
+    Les prédictions image par image sont renvoyées aussi : les intervalles
+    de confiance par bootstrap et le choix du seuil (V3) en ont besoin, et
+    le chemin de chaque image permet de retrouver celles qui sont mal
+    classées.
 
     Args:
         model: Le classifieur entraîné, déjà sur device.
@@ -181,7 +186,12 @@ def evaluate_fold(
         num_workers: Le nombre de processus de chargement des images.
 
     Returns:
-        {"test_seen_auroc": ..., "test_unseen_auroc": ...}.
+        Le couple (aurocs, predictions) :
+            - aurocs : {"test_seen_auroc": ..., "test_unseen_auroc": ...} ;
+            - predictions : une ligne par image de test, de la forme
+              {"set", "path", "label", "score"}, où score est la probabilité
+              de défaut. Les images de test/good figurent dans les deux
+              ensembles, donc deux fois.
     """
     # Sans poids de classes : sur le test, seule l'AUROC compte, et la loss
     # n'est calculée que parce qu'evaluate en a besoin.
@@ -190,7 +200,9 @@ def evaluate_fold(
     transforms = build_transforms(train=False)
     pin_memory = device.type == "cuda"
 
-    results: dict[str, float] = {}
+    aurocs: dict[str, float] = {}
+    predictions: list[dict[str, Any]] = []
+
     for set_name in ("test_seen", "test_unseen"):
         samples = load_samples(split_path, [set_name])
         dataset = MVTecDataset(root, samples, transforms)
@@ -205,6 +217,21 @@ def evaluate_fold(
         metrics = evaluate(
             model=model, loader=loader, criterion=criterion, device=device
         )
-        results[f"{set_name}_auroc"] = metrics["auroc"]
+        aurocs[f"{set_name}_auroc"] = metrics["auroc"]
 
-    return results
+        # strict=True : une différence de longueur entre les samples et les
+        # scores lèverait une erreur au lieu de décaler les lignes en silence.
+        # int() et float() : types Python ordinaires, prêts pour le CSV.
+        for (path, _), label, score in zip(
+            samples, metrics["labels"], metrics["scores"], strict=True
+        ):
+            predictions.append(
+                {
+                    "set": set_name,
+                    "path": path,
+                    "label": int(label),
+                    "score": float(score),
+                }
+            )
+
+    return aurocs, predictions
