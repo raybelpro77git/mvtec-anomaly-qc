@@ -1,0 +1,160 @@
+"""Traçabilité des expériences : empreintes des données, version du code, MLflow."""
+
+import hashlib
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import mlflow
+import pandas as pd
+import torch
+from torch import nn
+
+
+def file_sha256(path: str | Path) -> str:
+    """Calcule l'empreinte SHA-256 d'un fichier.
+
+    Enregistrée dans chaque run MLflow, l'empreinte du JSON de split prouve
+    sur quelles images le modèle a été entraîné : la moindre modification du
+    fichier donne une empreinte complètement différente.
+
+    Le fichier est lu en octets et non en texte : l'empreinte reflète ainsi
+    le fichier exactement tel qu'il est sur le disque, sans conversion des
+    fins de ligne. Il est lu en entier en mémoire, ce qui convient aux
+    fichiers de split (quelques Ko), pas à des fichiers de plusieurs Go.
+
+    Args:
+        path: Le chemin du fichier.
+
+    Returns:
+        L'empreinte en hexadécimal : 64 caractères de 0-9 et a-f.
+    """
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _run_git(*args: str) -> str:
+    """Lance une commande git dans le dépôt du projet et renvoie sa sortie.
+
+    cwd = le dossier de ce fichier : git remonte les dossiers parents jusqu'au
+    dépôt, quel que soit le dossier depuis lequel le script est lancé.
+    La commande est passée mot par mot dans une liste, sans shell : aucun
+    caractère spécial ne peut être interprété par erreur.
+    """
+    return subprocess.run(
+        ["git", *args],
+        cwd=Path(__file__).parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def git_info() -> dict[str, str | bool]:
+    """Renvoie la version du code : le commit actuel et l'état du dépôt.
+
+    Enregistré dans chaque run MLflow, le commit permet de retrouver le code
+    exact de l'entraînement avec git checkout. Mais si des fichiers suivis
+    ont été modifiés sans être commités, le code exécuté n'est pas celui du
+    commit : "dirty" le signale. Les fichiers exclus de git, comme les
+    scratch_*.py, ne comptent pas.
+
+    Returns:
+        Un dictionnaire avec :
+            - "commit" : l'empreinte complète du commit (40 caractères) ;
+            - "dirty" : True si des fichiers suivis ont des modifications
+              non commitées.
+
+    Raises:
+        subprocess.CalledProcessError: Si git échoue, par exemple hors d'un
+            dépôt git.
+    """
+    commit = _run_git("rev-parse", "HEAD")
+    # Sortie vide = aucun fichier modifié ; une chaîne vide vaut False.
+    dirty = bool(_run_git("status", "--porcelain"))
+
+    return {"commit": commit, "dirty": dirty}
+
+
+def log_training_run(
+    result: dict[str, Any],
+    *,
+    params: dict[str, Any],
+    tags: dict[str, Any],
+) -> None:
+    """Enregistre un entraînement dans le run MLflow en cours.
+
+    Le run doit être ouvert par l'appelant (with mlflow.start_run(...)) :
+    les fonctions mlflow.log_* écrivent dans le run actif. params et tags sont
+    nommés : ils ont le même type, et les inverser passerait sans erreur.
+    MLflow stocke params et tags en texte : True devient "True".
+
+    Args:
+        result: Le dictionnaire renvoyé par train_fold (ou fit) : history,
+            best_epoch, best_val_auroc, best_val_loss, epochs_run.
+        params: Les réglages choisis avant l'entraînement (lr, epochs, seed…).
+        tags: Les étiquettes pour filtrer et tracer les runs (category,
+            held_out, split_sha256, git_commit, git_dirty…).
+    """
+    mlflow.log_params(params)
+    mlflow.set_tags(tags)
+
+    # Une entrée par époque : toutes ses métriques sauf le numéro, qui sert
+    # de step. Une métrique ajoutée un jour à l'historique de fit sera
+    # enregistrée sans modifier cette fonction.
+    for entry in result["history"]:
+        metrics = {key: value for key, value in entry.items() if key != "epoch"}
+        mlflow.log_metrics(metrics, step=entry["epoch"])
+
+    # Métriques de résumé, sans step : celles du modèle réellement gardé. La
+    # dernière valeur de val_auroc serait celle de la dernière époque, pas
+    # forcément de la meilleure.
+    mlflow.log_metrics(
+        {
+            "best_epoch": result["best_epoch"],
+            "best_val_auroc": result["best_val_auroc"],
+            "best_val_loss": result["best_val_loss"],
+            "epochs_run": result["epochs_run"],
+        }
+    )
+
+
+def log_predictions(predictions: list[dict[str, Any]]) -> None:
+    """Enregistre les prédictions de test dans le run MLflow en cours.
+
+    Une ligne par image (set, path, label, score), dans le fichier
+    test_predictions.csv attaché au run. Les intervalles de confiance par
+    bootstrap et le choix du seuil (V3) se calculent à partir de ce fichier,
+    sans réentraîner.
+
+    Args:
+        predictions: La liste renvoyée par evaluate_fold, une ligne par image.
+    """
+    # log_artifact copie un fichier déjà sur le disque : on l'écrit dans un
+    # dossier temporaire, supprimé à la sortie du with, une fois que MLflow a
+    # fait sa propre copie.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        path = Path(tmp_dir) / "test_predictions.csv"
+        pd.DataFrame(predictions).to_csv(path, index=False)
+        mlflow.log_artifact(path)
+
+
+def log_model_weights(model: nn.Module) -> None:
+    """Enregistre les poids du modèle dans le run MLflow en cours.
+
+    Seul le state_dict est sauvegardé (model_state_dict.pt), pas le modèle
+    entier : torch.save(model) enregistrerait la classe Python elle-même, et
+    le fichier ne se rechargerait qu'avec exactement le même code. Pour
+    recharger : build_classifier(), puis model.load_state_dict(torch.load(
+    path, map_location="cpu")). map_location="cpu" permet de recharger sur
+    une machine sans GPU des poids sauvegardés depuis le GPU.
+
+    Args:
+        model: Le modèle entraîné, avec les poids de sa meilleure époque.
+    """
+    # Même principe que log_predictions : un fichier temporaire, que MLflow
+    # copie dans les artefacts du run.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        path = Path(tmp_dir) / "model_state_dict.pt"
+        torch.save(model.state_dict(), path)
+        mlflow.log_artifact(path)

@@ -77,9 +77,21 @@ def _rel_paths(folder: Path, root: Path) -> list[str]:
 def assign_roles(root: Path, category: str, seed: int) -> dict:
     """Attribue un rôle fixe à chaque image d'une catégorie.
 
-    Le train/good est découpé en 80 / 20 (train_normal, val_normal), et chaque
-    type de défaut en 60 / 20 / 20 (train, val, test). Ces rôles ne dépendent
-    pas du fold : build_fold les assemble ensuite selon le type retiré.
+    Chaque dossier est découpé séparément :
+        - train/good en 80 / 20 (entraînement, validation), jamais au test ;
+        - test/good en 40 / 20 / 40 (entraînement, validation, test) ;
+        - chaque type de défaut en 60 / 20 / 20 (entraînement, validation, test).
+
+    Pourquoi test/good va aussi à l'entraînement et en validation : les
+    images de test/ sont prises dans d'autres conditions que celles de
+    train/. Avec des normales venues seulement de train/ et des défauts venus
+    de test/, le classifieur de la V1 a appris à reconnaître le dossier, pas
+    le défaut (mesuré le 18/12/2026 : validation 1,00, test_seen 0,59). Le
+    test, lui, ne garde que des normales de test/ : normales et défauts y
+    sont pris dans les mêmes conditions, et le dossier n'y aide pas.
+
+    Ces rôles ne dépendent pas du fold : build_fold les assemble ensuite
+    selon le type retiré.
 
     Args:
         root: Racine du dataset MVTec AD.
@@ -88,8 +100,8 @@ def assign_roles(root: Path, category: str, seed: int) -> dict:
 
     Returns:
         Un dictionnaire avec les clés "train_normal", "val_normal",
-        "test_good" (listes de chemins) et "defects", qui associe à chaque
-        type de défaut un dictionnaire {"train", "val", "test"}.
+        "test_good" (listes triées de chemins) et "defects", qui associe à
+        chaque type de défaut un dictionnaire {"train", "val", "test"}.
 
     Raises:
         ValueError: Si le dossier de la catégorie n'existe pas.
@@ -102,16 +114,21 @@ def assign_roles(root: Path, category: str, seed: int) -> dict:
             f"Catégorie introuvable ou invalide '{category}' : dossier attendu {category_dir}"
         )
 
-    # Le découpage du normal ne dépend pas du fold : la V2, qui n'apprend que
-    # sur train_normal, peut ainsi n'être entraînée qu'une fois par catégorie.
+    # train/good : entraînement et validation seulement. Ses images sont
+    # prises dans d'autres conditions que les défauts : au test, elles
+    # rendraient le dossier exploitable pour deviner l'étiquette.
     train_good_files = _rel_paths(category_dir / "train" / "good", root)
-    train_normal, val_normal, _ = split_files(
+    train_good_train, train_good_val, _ = split_files(
         train_good_files, val_frac=0.2, test_frac=0.0, seed=seed
     )
 
-    # test/good n'est pas découpé : il sert dans les deux ensembles de test,
-    # pour mesurer les fausses alarmes.
-    test_good = _rel_paths(category_dir / "test" / "good", root)
+    # test/good : 40 % pour que le dossier ne prédise plus l'étiquette à
+    # l'entraînement, 20 % pour que la validation puisse révéler un raccourci,
+    # 40 % pour garder assez de normales au test.
+    test_good_files = _rel_paths(category_dir / "test" / "good", root)
+    test_good_train, test_good_val, test_good_test = split_files(
+        test_good_files, val_frac=0.2, test_frac=0.4, seed=seed
+    )
 
     defects: dict[str, dict[str, list[str]]] = {}
     test_dir = category_dir / "test"
@@ -132,10 +149,14 @@ def assign_roles(root: Path, category: str, seed: int) -> dict:
             "test": d_test,
         }
 
+    # Le découpage du normal ne dépend pas du fold : la V2, qui n'apprend que
+    # sur des normales, peut n'être entraînée qu'une fois par catégorie.
+    # + crée une nouvelle liste ; extend() modifierait la première sur place
+    # et renverrait None.
     return {
-        "train_normal": train_normal,
-        "val_normal": val_normal,
-        "test_good": test_good,
+        "train_normal": sorted(train_good_train + test_good_train),
+        "val_normal": sorted(train_good_val + test_good_val),
+        "test_good": test_good_test,
         "defects": defects,
     }
 

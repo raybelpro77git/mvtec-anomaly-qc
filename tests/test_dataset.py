@@ -101,3 +101,23 @@ def test_dataset_returns_rgb_tensor(tmp_path: Path) -> None:
     assert image.shape == (3, 224, 224)
     assert image.dtype == torch.float32
     assert label == 0
+
+
+def test_dataset_accepts_str_root(tmp_path: Path) -> None:
+    """Accepte un root en str, converti en Path dès la création du dataset.
+
+    Sans cette conversion, self.root / rel_path échouait avec un TypeError,
+    et seulement au premier chargement d'image, dans un worker du DataLoader.
+    """
+    img_path = tmp_path / "toy/train/good/000.png"
+    img_path.parent.mkdir(parents=True)
+    Image.new("L", (32, 32)).save(img_path)
+
+    ds = MVTecDataset(str(tmp_path), [("toy/train/good/000.png", 0)])
+
+    image, label = ds[0]
+
+    assert len(ds) == 1
+    assert image.size == (32, 32)
+    assert image.mode == "RGB"
+    assert label == 0
