@@ -1,10 +1,14 @@
-"""Tests de PatchCore : extracteur de patchs et banque de mémoire."""
+"""Tests de PatchCore : extracteur de patchs, banque de mémoire et coreset."""
 
 import pytest
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
-from anomaly_qc.models.patchcore import PatchFeatureExtractor, build_memory_bank
+from anomaly_qc.models.patchcore import (
+    PatchFeatureExtractor,
+    build_memory_bank,
+    greedy_coreset,
+)
 
 
 @pytest.fixture(scope="module")
@@ -118,3 +122,76 @@ def test_memory_bank_rejects_empty_loader(
 
     with pytest.raises(ValueError, match="vide"):
         build_memory_bank(extractor, loader, torch.device("cpu"))
+
+
+def test_coreset_returns_k_distinct_indices() -> None:
+    """Vérifie le nombre, l'unicité, les bornes et le dtype des indices renvoyés."""
+    torch.manual_seed(0)
+    bank = torch.randn(100, 8)
+    indices, _ = greedy_coreset(bank, ratio=0.1, device=torch.device("cpu"))
+
+    assert len(indices) == 10
+    assert len(set(indices.tolist())) == 10
+    assert indices.dtype == torch.long
+    assert (indices >= 0).all() and (indices < 100).all()
+
+
+def test_coreset_keeps_the_outlier() -> None:
+    """Vérifie que l'algorithme k-center conserve un vecteur très éloigné (outlier)."""
+    torch.manual_seed(0)
+    cluster = torch.randn(50, 8) * 0.01
+    outlier = torch.full((1, 8), 100.0)
+    bank = torch.cat([cluster, outlier])  # l'outlier est à la position 50
+
+    indices, _ = greedy_coreset(bank, ratio=0.04, device=torch.device("cpu"))
+
+    assert len(indices) == 2
+    assert 50 in indices.tolist()
+
+
+def test_coreset_radius_matches_definition() -> None:
+    """Vérifie que le rayon retourné correspond à la distance max au représentant le plus proche."""
+    torch.manual_seed(0)
+    bank = torch.randn(40, 8)
+    indices, radius = greedy_coreset(bank, ratio=0.2, device=torch.device("cpu"))
+
+    distances = torch.cdist(bank, bank[indices])  # (n, k)
+    expected = distances.min(dim=1).values.max().item()
+
+    assert radius == pytest.approx(expected)
+
+
+def test_coreset_full_ratio_selects_everything() -> None:
+    """Vérifie qu'avec ratio=1.0, tous les indices sont sélectionnés et le rayon vaut 0."""
+    torch.manual_seed(0)
+    n = 20
+    bank = torch.randn(n, 8)
+    indices, radius = greedy_coreset(bank, ratio=1.0, device=torch.device("cpu"))
+
+    torch.testing.assert_close(indices.sort().values, torch.arange(n))
+    assert radius == pytest.approx(0.0, abs=1e-5)
+
+
+def test_coreset_is_reproducible() -> None:
+    """Vérifie que deux appels avec la même seed produisent exactement les mêmes indices."""
+    torch.manual_seed(0)
+    bank = torch.randn(50, 8)
+    indices_1, radius_1 = greedy_coreset(
+        bank, ratio=0.2, device=torch.device("cpu"), seed=42
+    )
+    indices_2, radius_2 = greedy_coreset(
+        bank, ratio=0.2, device=torch.device("cpu"), seed=42
+    )
+
+    torch.testing.assert_close(indices_1, indices_2)
+    assert radius_1 == pytest.approx(radius_2)
+
+
+@pytest.mark.parametrize("ratio", [0.0, -0.1, 1.5])
+def test_coreset_rejects_invalid_ratio(ratio: float) -> None:
+    """Vérifie qu'une ValueError est levée si ratio n'est pas dans ]0, 1]."""
+    torch.manual_seed(0)
+    bank = torch.randn(20, 8)
+
+    with pytest.raises(ValueError, match="ratio"):
+        greedy_coreset(bank, ratio=ratio, device=torch.device("cpu"))

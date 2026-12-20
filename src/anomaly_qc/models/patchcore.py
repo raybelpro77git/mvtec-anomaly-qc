@@ -104,3 +104,57 @@ def build_memory_bank(
         raise ValueError("Le loader est vide : aucune image à extraire.")
 
     return torch.cat(patches_list, dim=0)
+
+
+def greedy_coreset(
+    bank: torch.Tensor,
+    ratio: float,
+    *,
+    device: torch.device,
+    seed: int = 0,
+) -> tuple[torch.Tensor, float]:
+    """Choisit un sous-ensemble de la banque qui la couvre au mieux (k-center).
+
+    À chaque étape, on ajoute le vecteur le plus éloigné de ceux déjà
+    choisis. Les motifs normaux rares sont ainsi gardés, alors qu'un tirage
+    aléatoire garderait surtout les motifs fréquents. On ne calcule à chaque
+    tour que les distances au nouveau point, et ``torch.minimum`` met à jour
+    la distance de chaque vecteur à son représentant.
+
+    Args:
+        bank: Banque de mémoire de forme ``(n, d)``.
+        ratio: Part de la banque à garder, dans ]0, 1] (0.1 pour 10 %).
+        device: Appareil de calcul ; le GPU rend la sélection bien plus rapide.
+        seed: Seed du choix du premier vecteur, pour un résultat reproductible.
+
+    Returns:
+        Les positions des ``max(1, int(n × ratio))`` vecteurs choisis, sur le
+        CPU, et le rayon de couverture : la plus grande distance entre un
+        vecteur de la banque et le vecteur choisi le plus proche.
+
+    Raises:
+        ValueError: Si ``ratio`` n'est pas dans ]0, 1] ou si la banque est vide.
+    """
+    if not (0.0 < ratio <= 1.0):
+        raise ValueError(f"ratio doit être dans l'intervalle ]0, 1], reçu : {ratio}")
+    if len(bank) == 0:
+        raise ValueError("La banque mémoire est vide.")
+
+    bank = bank.to(device)
+    k = max(1, int(len(bank) * ratio))
+
+    generator = torch.Generator().manual_seed(seed)
+    first = int(torch.randint(len(bank), (1,), generator=generator))
+
+    selected: list[int] = [first]
+    min_dist = torch.cdist(bank, bank[first : first + 1]).squeeze(1)
+
+    for _ in range(k - 1):
+        idx = int(torch.argmax(min_dist))
+        selected.append(idx)
+        new_dist = torch.cdist(bank, bank[idx : idx + 1]).squeeze(1)
+        min_dist = torch.minimum(min_dist, new_dist)
+
+    coverage_radius = min_dist.max().item()
+
+    return torch.tensor(selected, dtype=torch.long), coverage_radius
