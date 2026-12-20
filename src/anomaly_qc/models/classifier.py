@@ -37,7 +37,7 @@ def build_classifier(
         Le ResNet-18 modifié, qui renvoie des logits de forme
         (batch, num_classes).
     """
-    weights = ResNet18_Weights.DEFAULT if pretrained else None
+    weights = ResNet18_Weights.IMAGENET1K_V1 if pretrained else None
     model = resnet18(weights=weights)
 
     if freeze_backbone:
