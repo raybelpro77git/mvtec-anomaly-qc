@@ -12,3 +12,5 @@ wheels/
 mlruns/
 mlflow.db
 reports/*.csv
+# Exception : les résultats du bootstrap sont commités, car le README les cite.
+!reports/bootstrap_*.csv
