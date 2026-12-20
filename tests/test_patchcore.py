@@ -1,4 +1,4 @@
-"""Tests de PatchCore : extracteur de patchs, banque de mémoire et coreset."""
+"""Tests de PatchCore : extracteur de patchs, banque de mémoire, coreset et carte d'anomalie."""
 
 import pytest
 import torch
@@ -6,6 +6,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from anomaly_qc.models.patchcore import (
     PatchFeatureExtractor,
+    anomaly_maps,
     build_memory_bank,
     greedy_coreset,
 )
@@ -195,3 +196,61 @@ def test_coreset_rejects_invalid_ratio(ratio: float) -> None:
 
     with pytest.raises(ValueError, match="ratio"):
         greedy_coreset(bank, ratio=ratio, device=torch.device("cpu"))
+
+
+def test_anomaly_maps_shape() -> None:
+    """Vérifie que la carte d'anomalie a la forme (B, H, W) = (2, 4, 4)."""
+    torch.manual_seed(0)
+    features = torch.randn(2, 8, 4, 4)
+    memory = torch.randn(10, 8)
+
+    maps = anomaly_maps(features, memory)
+
+    assert maps.shape == (2, 4, 4)
+
+
+def test_anomaly_maps_zero_for_known_patches() -> None:
+    """Vérifie que la distance vaut 0 si tous les patchs de l'image sont dans le coreset."""
+    torch.manual_seed(0)
+    features = torch.randn(2, 8, 4, 4)
+    memory = features.permute(0, 2, 3, 1).reshape(-1, 8)
+
+    maps = anomaly_maps(features, memory)
+
+    # Au-delà de 25 lignes, cdist calcule ‖x‖² + ‖y‖² − 2 x·y : l'erreur
+    # d'arrondi sur le carré, amplifiée par la racine, peut atteindre 1e-3.
+    torch.testing.assert_close(maps, torch.zeros(2, 4, 4), atol=1e-2, rtol=0)
+
+
+def test_anomaly_maps_independent_of_chunk_size() -> None:
+    """Vérifie que le découpage en morceaux ne modifie pas le résultat."""
+    torch.manual_seed(0)
+    features = torch.randn(2, 8, 4, 4)
+    memory = torch.randn(10, 8)
+
+    maps_chunked = anomaly_maps(features, memory, chunk_size=3)
+    maps_full = anomaly_maps(features, memory, chunk_size=1000)
+
+    torch.testing.assert_close(maps_chunked, maps_full)
+
+
+def test_anomaly_maps_locates_the_anomaly() -> None:
+    """Vérifie que le maximum de la carte se trouve exactement à la position de l'anomalie."""
+    torch.manual_seed(0)
+    features = torch.zeros(2, 8, 4, 4)
+    features[1, :, 2, 3] = 10.0
+    memory = torch.randn(10, 8) * 0.01
+
+    maps = anomaly_maps(features, memory)
+
+    assert maps.argmax().item() == 1 * 16 + 2 * 4 + 3
+
+
+def test_anomaly_maps_rejects_channel_mismatch() -> None:
+    """Vérifie qu'une ValueError est levée si features et memory n'ont pas le même nombre de canaux."""
+    torch.manual_seed(0)
+    features = torch.randn(2, 8, 4, 4)
+    memory = torch.randn(10, 6)
+
+    with pytest.raises(ValueError, match="canaux"):
+        anomaly_maps(features, memory)

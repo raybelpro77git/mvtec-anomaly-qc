@@ -158,3 +158,49 @@ def greedy_coreset(
     coverage_radius = min_dist.max().item()
 
     return torch.tensor(selected, dtype=torch.long), coverage_radius
+
+
+def anomaly_maps(
+    features: torch.Tensor,
+    memory: torch.Tensor,
+    *,
+    chunk_size: int = 4096,
+) -> torch.Tensor:
+    """Calcule la distance de chaque patch à son plus proche voisin normal.
+
+    La grille des distances forme la carte d'anomalie : une zone éloignée de
+    tous les patchs normaux du coreset y apparaît en valeurs élevées. Le score
+    d'une image est le maximum de sa carte. Les distances sont calculées par
+    morceaux de ``chunk_size`` patchs, pour limiter la mémoire utilisée par
+    la matrice des distances.
+
+    Args:
+        features: Sortie de l'extracteur, de forme ``(B, C, H, W)``.
+        memory: Coreset de forme ``(M, C)``, sur le même device que
+            ``features``.
+        chunk_size: Nombre de patchs traités à la fois.
+
+    Returns:
+        Carte d'anomalie de forme ``(B, H, W)``.
+
+    Raises:
+        ValueError: Si ``features`` et ``memory`` n'ont pas le même nombre de
+            canaux.
+    """
+    b, c, h, w = features.shape
+    if c != memory.shape[1]:
+        raise ValueError(
+            f"Nombre de canaux incompatible : features en a {c}, "
+            f"memory en a {memory.shape[1]}."
+        )
+
+    patches = features.permute(0, 2, 3, 1).reshape(-1, c)
+
+    min_distances: list[torch.Tensor] = []
+
+    chunks = torch.split(patches, chunk_size)
+    for chunk in chunks:
+        dist = torch.cdist(chunk, memory)
+        min_distances.append(dist.min(dim=1).values)
+
+    return torch.cat(min_distances, dim=0).reshape(b, h, w)
