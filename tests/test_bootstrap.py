@@ -1,14 +1,18 @@
 """Tests du bootstrap stratifié utilisé pour les intervalles de confiance."""
 
 import numpy as np
+import pandas as pd
 import pytest
 
-from anomaly_qc.evaluation.bootstrap import bootstrap_auroc, stratified_resample
+from anomaly_qc.evaluation.bootstrap import (
+    bootstrap_auroc,
+    stack_seed_predictions,
+    stratified_resample,
+)
 
 
 def test_stratified_resample_keeps_class_counts() -> None:
     """Un tirage garde le nombre de normales et de défauts du vrai test."""
-
     labels = np.array([0, 0, 0, 1, 1])
     rng = np.random.default_rng(0)
 
@@ -43,21 +47,21 @@ def test_stratified_resample_rejects_missing_class(labels: np.ndarray) -> None:
 
 
 def test_bootstrap_auroc_matches_hand_example() -> None:
-    """Vérifie l'AUROC de base sur l'exemple calculé à la main (5/6)."""
+    """L'AUROC de base vaut 5/6 sur l'exemple calculé à la main."""
     labels = np.array([0, 0, 0, 1, 1])
     scores = np.array([[0.1, 0.3, 0.6, 0.5, 0.9]])
 
-    result = bootstrap_auroc(labels, scores)
+    result = bootstrap_auroc(labels, scores, n_resamples=100)
 
     assert result["auroc"] == pytest.approx(5 / 6)
 
 
 def test_bootstrap_auroc_perfect_separation() -> None:
-    """Vérifie qu'une séparation parfaite donne 1.0 pour l'AUROC et les bornes."""
+    """Une séparation parfaite donne 1.0 pour l'AUROC et les deux bornes."""
     labels = np.array([0, 0, 0, 1, 1])
     scores = np.array([[0.1, 0.2, 0.3, 0.8, 0.9]])
 
-    result = bootstrap_auroc(labels, scores)
+    result = bootstrap_auroc(labels, scores, n_resamples=100)
 
     assert result["auroc"] == 1.0
     assert result["ci_low"] == 1.0
@@ -65,7 +69,7 @@ def test_bootstrap_auroc_perfect_separation() -> None:
 
 
 def test_bootstrap_auroc_averages_seeds() -> None:
-    """Vérifie que l'AUROC est moyennée sur les lignes (une seed=1, une seed=0)."""
+    """L'AUROC est la moyenne des seeds : une seed à 1 et une à 0 donnent 0,5."""
     labels = np.array([0, 0, 0, 1, 1])
     scores = np.array(
         [
@@ -74,27 +78,99 @@ def test_bootstrap_auroc_averages_seeds() -> None:
         ]
     )
 
-    result = bootstrap_auroc(labels, scores)
+    result = bootstrap_auroc(labels, scores, n_resamples=100)
 
     assert result["auroc"] == 0.5
 
 
 def test_bootstrap_auroc_accepts_1d_scores() -> None:
-    """Vérifie qu'un tableau 1D donne exactement le même résultat que sa version 2D."""
+    """Des scores en 1D donnent le même résultat que leur version en 2D."""
     labels = np.array([0, 0, 0, 1, 1])
     scores_1d = np.array([0.1, 0.3, 0.6, 0.5, 0.9])
     scores_2d = np.array([[0.1, 0.3, 0.6, 0.5, 0.9]])
 
-    res_1d = bootstrap_auroc(labels, scores_1d, seed=0)
-    res_2d = bootstrap_auroc(labels, scores_2d, seed=0)
+    res_1d = bootstrap_auroc(labels, scores_1d, seed=0, n_resamples=100)
+    res_2d = bootstrap_auroc(labels, scores_2d, seed=0, n_resamples=100)
 
     assert res_1d == res_2d
 
 
 def test_bootstrap_auroc_rejects_shape_mismatch() -> None:
-    """Vérifie qu'une ValueError explicite est levée en cas de formes incompatibles."""
+    """Des scores et des labels de tailles différentes sont refusés."""
     labels = np.array([0, 0, 0, 1, 1])
     scores = np.array([[0.1, 0.3, 0.6, 0.5]])
 
     with pytest.raises(ValueError, match="Formes incompatibles"):
-        bootstrap_auroc(labels, scores)
+        bootstrap_auroc(labels, scores, n_resamples=100)
+
+
+def test_stack_seed_predictions_aligns_images() -> None:
+    """Les images sont filtrées sur le bon ensemble, triées et alignées entre seeds."""
+    seed_1 = pd.DataFrame(
+        {
+            "set": ["test_unseen", "test_unseen", "test_seen"],
+            "path": ["b.png", "a.png", "a.png"],
+            "label": [1, 0, 0],
+            "score": [0.9, 0.2, 0.3],
+        }
+    )
+    seed_2 = pd.DataFrame(
+        {
+            "set": ["test_seen", "test_unseen", "test_unseen"],
+            "path": ["a.png", "a.png", "b.png"],
+            "label": [0, 0, 1],
+            "score": [0.35, 0.25, 0.95],
+        }
+    )
+
+    labels, scores = stack_seed_predictions([seed_1, seed_2], "test_unseen")
+
+    assert scores.shape == (2, 2)
+    np.testing.assert_array_equal(labels, np.array([0, 1]))
+    np.testing.assert_array_equal(
+        scores,
+        np.array(
+            [
+                [0.2, 0.9],  # seed 1 : a.png puis b.png
+                [0.25, 0.95],  # seed 2 : a.png puis b.png
+            ]
+        ),
+    )
+
+
+def test_stack_seed_predictions_rejects_different_images() -> None:
+    """Des seeds qui n'ont pas les mêmes images sont refusées."""
+    seed_1 = pd.DataFrame(
+        {
+            "set": ["test_unseen", "test_unseen"],
+            "path": ["a.png", "b.png"],
+            "label": [0, 1],
+            "score": [0.2, 0.9],
+        }
+    )
+    seed_2 = pd.DataFrame(
+        {
+            "set": ["test_unseen", "test_unseen"],
+            "path": ["a.png", "c.png"],
+            "label": [0, 1],
+            "score": [0.25, 0.95],
+        }
+    )
+
+    with pytest.raises(ValueError, match="diffèrent"):
+        stack_seed_predictions([seed_1, seed_2], "test_unseen")
+
+
+def test_stack_seed_predictions_rejects_unknown_set() -> None:
+    """Un nom d'ensemble qui ne correspond à aucune ligne est refusé."""
+    seed_1 = pd.DataFrame(
+        {
+            "set": ["test_unseen", "test_seen"],
+            "path": ["a.png", "a.png"],
+            "label": [0, 0],
+            "score": [0.2, 0.3],
+        }
+    )
+
+    with pytest.raises(ValueError, match="Aucune ligne"):
+        stack_seed_predictions([seed_1], "test_unseeen")

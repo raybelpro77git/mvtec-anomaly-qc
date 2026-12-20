@@ -6,6 +6,7 @@ qu'on peut toujours y calculer une AUROC.
 """
 
 import numpy as np
+import pandas as pd
 from sklearn.metrics import roc_auc_score
 
 
@@ -47,7 +48,7 @@ def bootstrap_auroc(
     labels: np.ndarray,
     scores: np.ndarray,
     *,
-    n_resamples: int = 100,
+    n_resamples: int = 1000,
     confidence: float = 0.95,
     seed: int = 0,
 ) -> dict[str, float]:
@@ -100,3 +101,45 @@ def bootstrap_auroc(
         "ci_low": float(ci_low),
         "ci_high": float(ci_high),
     }
+
+
+def stack_seed_predictions(
+    predictions: list[pd.DataFrame], set_name: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rassemble les prédictions de plusieurs seeds d'un même fold.
+
+    Les lignes de ``set_name`` sont triées par chemin, pour que chaque colonne
+    de ``scores`` corresponde à la même image pour toutes les seeds. On vérifie
+    cet alignement au lieu de compter sur l'ordre des fichiers.
+
+    Args:
+        predictions: Un ``test_predictions.csv`` par seed, avec les colonnes
+            ``set``, ``path``, ``label`` et ``score``.
+        set_name: Ensemble à extraire (``"test_seen"`` ou ``"test_unseen"``).
+
+    Returns:
+        ``labels`` de forme ``(n_images,)`` et ``scores`` de forme
+        ``(n_seeds, n_images)``.
+
+    Raises:
+        ValueError: Si la liste est vide, si ``set_name`` ne correspond à
+            aucune ligne, ou si les seeds n'ont pas les mêmes images.
+    """
+    if not predictions:
+        raise ValueError("La liste 'predictions' est vide.")
+
+    filtered = [
+        df[df["set"] == set_name].sort_values(by="path", ignore_index=True)
+        for df in predictions
+    ]
+
+    if filtered[0].empty:
+        raise ValueError(f"Aucune ligne trouvée pour le set '{set_name}'.")
+
+    if not all(filtered[0]["path"].equals(df["path"]) for df in filtered[1:]):
+        raise ValueError(f"Les colonnes 'path' diffèrent pour le set '{set_name}'.")
+
+    labels = filtered[0]["label"].to_numpy()
+    scores = np.stack([df["score"].to_numpy() for df in filtered])
+
+    return labels, scores
