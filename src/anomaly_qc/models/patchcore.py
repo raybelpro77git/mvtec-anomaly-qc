@@ -204,3 +204,42 @@ def anomaly_maps(
         min_distances.append(dist.min(dim=1).values)
 
     return torch.cat(min_distances, dim=0).reshape(b, h, w)
+
+
+def score_images(
+    extractor: PatchFeatureExtractor,
+    memory: torch.Tensor,
+    loader: DataLoader,
+    device: torch.device,
+) -> tuple[list[float], list[int]]:
+    """Note chaque image du loader par la distance de son patch le plus anormal.
+
+    Le score d'une image est le maximum de sa carte d'anomalie : une image est
+    jugée aussi anormale que son patch le plus éloigné des patchs normaux.
+
+    Args:
+        extractor: Extracteur déjà placé sur ``device``.
+        memory: Coreset de forme ``(M, 384)``, déjà placé sur ``device``.
+        loader: Images à noter, sans mélange, pour garder l'ordre des chemins.
+        device: Appareil sur lequel envoyer les images.
+
+    Returns:
+        Les scores et les étiquettes des images, dans l'ordre du loader.
+    """
+
+    scores: list[float] = []
+    labels: list[int] = []
+
+    for images, batch_labels in loader:
+        images = images.to(device)
+
+        features = extractor(images)
+
+        maps = anomaly_maps(features, memory)
+
+        batch_scores = maps.amax(dim=(1, 2))
+
+        scores.extend(batch_scores.cpu().tolist())
+        labels.extend(batch_labels.tolist())
+
+    return scores, labels

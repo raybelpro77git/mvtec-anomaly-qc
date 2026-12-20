@@ -1,4 +1,4 @@
-"""Tests de PatchCore : extracteur de patchs, banque de mémoire, coreset et carte d'anomalie."""
+"""Tests de PatchCore : extracteur de patchs, banque de mémoire, coreset et carte d'anomalie et score des images."""
 
 import pytest
 import torch
@@ -9,6 +9,7 @@ from anomaly_qc.models.patchcore import (
     anomaly_maps,
     build_memory_bank,
     greedy_coreset,
+    score_images,
 )
 
 
@@ -254,3 +255,18 @@ def test_anomaly_maps_rejects_channel_mismatch() -> None:
 
     with pytest.raises(ValueError, match="canaux"):
         anomaly_maps(features, memory)
+
+
+def test_score_images_matches_anomaly_maps(extractor: PatchFeatureExtractor) -> None:
+    """Vérifie que score_images renvoie le maximum de chaque carte et conserve l'ordre."""
+    torch.manual_seed(0)
+    images = torch.randn(3, 3, 64, 64)
+    labels_tensor = torch.tensor([0, 1, 0])
+    loader = DataLoader(TensorDataset(images, labels_tensor), batch_size=2)
+    memory = torch.randn(10, 384)
+
+    scores, labels = score_images(extractor, memory, loader, torch.device("cpu"))
+    expected = anomaly_maps(extractor(images), memory).amax(dim=(1, 2)).tolist()
+
+    assert scores == pytest.approx(expected, rel=1e-4)
+    assert labels == [0, 1, 0]
