@@ -1,0 +1,145 @@
+"""Intervalles de confiance par bootstrap pour l'AUROC.
+
+Les normales et les défauts sont tirés séparément (bootstrap stratifié) :
+chaque échantillon garde la composition du vrai test, ce qui garantit
+qu'on peut toujours y calculer une AUROC.
+"""
+
+import numpy as np
+import pandas as pd
+from sklearn.metrics import roc_auc_score
+
+
+def stratified_resample(labels: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Tire avec remise un échantillon stratifié et renvoie ses positions.
+
+    Les normales et les défauts sont tirés séparément, chacun en autant
+    d'exemplaires que dans ``labels``. On renvoie des positions plutôt que
+    des scores, pour appliquer le même tirage aux scores de plusieurs seeds
+    avec ``scores[indices]``.
+
+    Args:
+        labels: Étiquettes du test (0 = normale, 1 = défaut).
+        rng: Générateur NumPy, pour que le tirage soit reproductible.
+
+    Returns:
+        Positions tirées : d'abord les normales, puis les défauts.
+
+    Raises:
+        ValueError: Si l'une des deux classes est absente.
+    """
+
+    normal_indices = np.flatnonzero(labels == 0)
+    defect_indices = np.flatnonzero(labels == 1)
+
+    if len(normal_indices) == 0 or len(defect_indices) == 0:
+        raise ValueError(
+            "Le jeu de labels doit contenir au moins une normale (0) "
+            "et au moins un défaut (1)."
+        )
+
+    sampled_normal = rng.choice(normal_indices, size=len(normal_indices), replace=True)
+    sampled_defect = rng.choice(defect_indices, size=len(defect_indices), replace=True)
+
+    return np.concatenate([sampled_normal, sampled_defect])
+
+
+def bootstrap_auroc(
+    labels: np.ndarray,
+    scores: np.ndarray,
+    *,
+    n_resamples: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> dict[str, float]:
+    """Calcule l'AUROC moyenne sur les seeds et son intervalle de confiance.
+
+    À chaque tirage, les mêmes positions sont appliquées aux scores de
+    toutes les seeds, qui sont évaluées sur les mêmes images de test.
+    L'intervalle reflète donc l'incertitude due à l'échantillon de test,
+    pas celle due à l'entraînement.
+
+    Args:
+        labels: Étiquettes du test, de forme ``(n_images,)``.
+        scores: Scores de forme ``(n_seeds, n_images)``, une ligne par seed.
+            Un tableau à une dimension est traité comme une seule seed.
+        n_resamples: Nombre de tirages avec remise.
+        confidence: Niveau de l'intervalle (0.95 pour 95 %).
+        seed: Seed du générateur, pour un intervalle reproductible.
+
+    Returns:
+        ``auroc`` (moyenne des seeds sur le vrai test), ``ci_low`` et
+        ``ci_high`` (bornes de l'intervalle).
+
+    Raises:
+        ValueError: Si ``scores`` n'a pas autant de colonnes que ``labels``
+            a d'éléments.
+    """
+    scores = np.atleast_2d(scores)
+    if scores.shape[1] != len(labels):
+        raise ValueError(
+            f"Formes incompatibles : scores a {scores.shape[1]} colonnes "
+            f"pour {len(labels)} labels."
+        )
+
+    base_auroc = np.mean([roc_auc_score(labels, row) for row in scores])
+
+    rng = np.random.default_rng(seed)
+    boot_aurocs = []
+    for _ in range(n_resamples):
+        indices = stratified_resample(labels, rng)
+        mean_auroc = np.mean(
+            [roc_auc_score(labels[indices], row[indices]) for row in scores]
+        )
+        boot_aurocs.append(mean_auroc)
+
+    alpha = 1 - confidence
+    ci_low, ci_high = np.quantile(boot_aurocs, [alpha / 2, 1 - alpha / 2])
+
+    return {
+        "auroc": float(base_auroc),
+        "ci_low": float(ci_low),
+        "ci_high": float(ci_high),
+    }
+
+
+def stack_seed_predictions(
+    predictions: list[pd.DataFrame], set_name: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rassemble les prédictions de plusieurs seeds d'un même fold.
+
+    Les lignes de ``set_name`` sont triées par chemin, pour que chaque colonne
+    de ``scores`` corresponde à la même image pour toutes les seeds. On vérifie
+    cet alignement au lieu de compter sur l'ordre des fichiers.
+
+    Args:
+        predictions: Un ``test_predictions.csv`` par seed, avec les colonnes
+            ``set``, ``path``, ``label`` et ``score``.
+        set_name: Ensemble à extraire (``"test_seen"`` ou ``"test_unseen"``).
+
+    Returns:
+        ``labels`` de forme ``(n_images,)`` et ``scores`` de forme
+        ``(n_seeds, n_images)``.
+
+    Raises:
+        ValueError: Si la liste est vide, si ``set_name`` ne correspond à
+            aucune ligne, ou si les seeds n'ont pas les mêmes images.
+    """
+    if not predictions:
+        raise ValueError("La liste 'predictions' est vide.")
+
+    filtered = [
+        df[df["set"] == set_name].sort_values(by="path", ignore_index=True)
+        for df in predictions
+    ]
+
+    if filtered[0].empty:
+        raise ValueError(f"Aucune ligne trouvée pour le set '{set_name}'.")
+
+    if not all(filtered[0]["path"].equals(df["path"]) for df in filtered[1:]):
+        raise ValueError(f"Les colonnes 'path' diffèrent pour le set '{set_name}'.")
+
+    labels = filtered[0]["label"].to_numpy()
+    scores = np.stack([df["score"].to_numpy() for df in filtered])
+
+    return labels, scores
