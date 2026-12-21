@@ -338,7 +338,7 @@ def main() -> None:
                 f"unseen {aurocs['test_unseen_auroc']:.3f}"
             )
 
-        print(f"\n{n_runs} runs terminés.")
+    print(f"\n{n_runs} runs terminés.")
 
 
 if __name__ == "__main__":
