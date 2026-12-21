@@ -3,6 +3,7 @@
 import hashlib
 import subprocess
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -158,3 +159,42 @@ def log_model_weights(model: nn.Module) -> None:
         path = Path(tmp_dir) / "model_state_dict.pt"
         torch.save(model.state_dict(), path)
         mlflow.log_artifact(path)
+
+
+def load_fold_predictions(experiment: str) -> dict[tuple[str, str], list[pd.DataFrame]]:
+    """Charge les prédictions de test des runs terminés, groupées par fold.
+
+    Le tracking URI de MLflow doit être défini avant l'appel.
+
+    Args:
+        experiment: Nom de l'expérience MLflow, par exemple "v1-classifier".
+
+    Returns:
+        Pour chaque fold ``(category, held_out)``, la liste des
+        ``test_predictions.csv`` de ses seeds.
+
+    Raises:
+        ValueError: Si l'expérience ne contient aucun run terminé.
+    """
+
+    runs = mlflow.search_runs(
+        experiment_names=[experiment],
+        filter_string="attributes.status = 'FINISHED'",
+    )
+
+    if runs.empty:
+        raise ValueError(f"Aucun run terminé pour l'expérience '{experiment}'.")
+
+    folds: dict[tuple[str, str], list[pd.DataFrame]] = defaultdict(list)
+
+    for _, row in runs.iterrows():
+        key = (row["tags.category"], row["tags.held_out"])
+
+        path = mlflow.artifacts.download_artifacts(
+            run_id=row["run_id"], artifact_path="test_predictions.csv"
+        )
+        df = pd.read_csv(path)
+
+        folds[key].append(df)
+
+    return dict(folds)
