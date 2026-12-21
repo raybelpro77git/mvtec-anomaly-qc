@@ -44,6 +44,18 @@ def stratified_resample(labels: np.ndarray, rng: np.random.Generator) -> np.ndar
     return np.concatenate([sampled_normal, sampled_defect])
 
 
+def _mean_auroc(labels: np.ndarray, scores: np.ndarray) -> float:
+    """Calcule la moyenne des AUROC sur les lignes de ``scores`` (une par seed)."""
+    scores = np.atleast_2d(scores)
+    if scores.shape[1] != len(labels):
+        raise ValueError(
+            f"Formes incompatibles : scores a {scores.shape[1]} colonnes "
+            f"pour {len(labels)} labels."
+        )
+
+    return float(np.mean([roc_auc_score(labels, row) for row in scores]))
+
+
 def bootstrap_auroc(
     labels: np.ndarray,
     scores: np.ndarray,
@@ -76,22 +88,14 @@ def bootstrap_auroc(
             a d'éléments.
     """
     scores = np.atleast_2d(scores)
-    if scores.shape[1] != len(labels):
-        raise ValueError(
-            f"Formes incompatibles : scores a {scores.shape[1]} colonnes "
-            f"pour {len(labels)} labels."
-        )
 
-    base_auroc = np.mean([roc_auc_score(labels, row) for row in scores])
+    base_auroc = _mean_auroc(labels, scores)
 
     rng = np.random.default_rng(seed)
     boot_aurocs = []
     for _ in range(n_resamples):
         indices = stratified_resample(labels, rng)
-        mean_auroc = np.mean(
-            [roc_auc_score(labels[indices], row[indices]) for row in scores]
-        )
-        boot_aurocs.append(mean_auroc)
+        boot_aurocs.append(_mean_auroc(labels[indices], scores[:, indices]))
 
     alpha = 1 - confidence
     ci_low, ci_high = np.quantile(boot_aurocs, [alpha / 2, 1 - alpha / 2])
@@ -143,3 +147,64 @@ def stack_seed_predictions(
     scores = np.stack([df["score"].to_numpy() for df in filtered])
 
     return labels, scores
+
+
+def bootstrap_auroc_difference(
+    labels: np.ndarray,
+    scores_a: np.ndarray,
+    scores_b: np.ndarray,
+    *,
+    n_resamples: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> dict[str, float]:
+    """Calcule la différence d'AUROC entre deux modèles et son intervalle.
+
+    Les deux modèles sont évalués sur les mêmes images, et chaque tirage
+    applique les mêmes positions aux deux. Une image difficile pèse donc sur
+    les deux à la fois, et cette variation commune s'annule dans la
+    différence : l'intervalle est plus étroit, et plus juste, que la
+    comparaison de deux intervalles séparés.
+
+    Args:
+        labels: Étiquettes du test, de forme ``(n_images,)``.
+        scores_a: Scores du modèle de référence, ``(n_seeds_a, n_images)``.
+        scores_b: Scores du modèle comparé, ``(n_seeds_b, n_images)``.
+        n_resamples: Nombre de tirages avec remise.
+        confidence: Niveau de l'intervalle (0.95 pour 95 %).
+        seed: Seed du générateur, pour un intervalle reproductible.
+
+    Returns:
+        ``diff`` (AUROC moyenne de b moins celle de a, sur le vrai test),
+        ``ci_low`` et ``ci_high`` (bornes de l'intervalle), et
+        ``prob_b_better`` (part des tirages où b fait strictement mieux).
+
+    Raises:
+        ValueError: Si ``scores_a`` ou ``scores_b`` n'a pas autant de
+            colonnes que ``labels`` a d'éléments.
+    """
+    scores_a = np.atleast_2d(scores_a)
+    scores_b = np.atleast_2d(scores_b)
+
+    base_diff = _mean_auroc(labels, scores_b) - _mean_auroc(labels, scores_a)
+
+    rng = np.random.default_rng(seed)
+
+    diffs: list[float] = []
+
+    for _ in range(n_resamples):
+        indices = stratified_resample(labels, rng)
+        auroc_b = _mean_auroc(labels[indices], scores_b[:, indices])
+        auroc_a = _mean_auroc(labels[indices], scores_a[:, indices])
+        diffs.append(auroc_b - auroc_a)
+
+    alpha = 1 - confidence
+    ci_low, ci_high = np.quantile(diffs, [alpha / 2, 1 - alpha / 2])
+    prob_b_better = np.mean(np.array(diffs) > 0)
+
+    return {
+        "diff": float(base_diff),
+        "ci_low": float(ci_low),
+        "ci_high": float(ci_high),
+        "prob_b_better": float(prob_b_better),
+    }

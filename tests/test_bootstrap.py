@@ -1,4 +1,4 @@
-"""Tests du bootstrap stratifié utilisé pour les intervalles de confiance."""
+"""Tests du bootstrap stratifié : intervalles de confiance de l'AUROC et de la différence entre deux modèles."""
 
 import numpy as np
 import pandas as pd
@@ -6,6 +6,7 @@ import pytest
 
 from anomaly_qc.evaluation.bootstrap import (
     bootstrap_auroc,
+    bootstrap_auroc_difference,
     stack_seed_predictions,
     stratified_resample,
 )
@@ -174,3 +175,71 @@ def test_stack_seed_predictions_rejects_unknown_set() -> None:
 
     with pytest.raises(ValueError, match="Aucune ligne"):
         stack_seed_predictions([seed_1], "test_unseeen")
+
+
+def test_difference_of_identical_models_is_zero() -> None:
+    """Vérifie que deux modèles identiques donnent une différence nulle à chaque tirage."""
+    labels = np.array([0, 0, 0, 1, 1])
+    scores = np.array([0.1, 0.4, 0.6, 0.5, 0.9])  # AUROC = 5/6
+
+    result = bootstrap_auroc_difference(labels, scores, scores, n_resamples=100, seed=0)
+
+    assert result["diff"] == 0.0
+    assert result["ci_low"] == 0.0
+    assert result["ci_high"] == 0.0
+    assert result["prob_b_better"] == 0.0
+
+
+def test_difference_of_perfect_against_inverted() -> None:
+    """Vérifie que parfait (1) contre inversé (0) donne une différence de 1 partout."""
+    labels = np.array([0, 0, 0, 1, 1])
+    scores_a = np.array([0.9, 0.8, 0.7, 0.2, 0.1])  # AUROC = 0
+    scores_b = np.array([0.1, 0.2, 0.3, 0.8, 0.9])  # AUROC = 1
+
+    result = bootstrap_auroc_difference(
+        labels, scores_a, scores_b, n_resamples=100, seed=0
+    )
+
+    assert result["diff"] == 1.0
+    assert result["ci_low"] == 1.0
+    assert result["ci_high"] == 1.0
+    assert result["prob_b_better"] == 1.0
+
+
+def test_difference_matches_hand_example() -> None:
+    """Vérifie que parfait (1) - exemple à la main (5/6) vaut 1/6."""
+    labels = np.array([0, 0, 0, 1, 1])
+    scores_a = np.array([0.1, 0.4, 0.6, 0.5, 0.9])  # AUROC = 5/6
+    scores_b = np.array([0.1, 0.2, 0.3, 0.8, 0.9])  # AUROC = 1
+
+    result = bootstrap_auroc_difference(
+        labels, scores_a, scores_b, n_resamples=100, seed=0
+    )
+
+    assert result["diff"] == pytest.approx(1 / 6)
+
+
+def test_difference_averages_seeds() -> None:
+    """Vérifie que les seeds de scores_a sont moyennées et que scores_b accepte du 1D."""
+    labels = np.array([0, 0, 0, 1, 1])
+    perfect = np.array([0.1, 0.2, 0.3, 0.8, 0.9])  # AUROC = 1
+    inverted = np.array([0.9, 0.8, 0.7, 0.2, 0.1])  # AUROC = 0
+
+    scores_a = np.stack([perfect, inverted, perfect])  # moyenne = 2/3
+    scores_b = perfect  # 1D, AUROC = 1
+
+    result = bootstrap_auroc_difference(
+        labels, scores_a, scores_b, n_resamples=100, seed=0
+    )
+
+    assert result["diff"] == pytest.approx(1 / 3)
+
+
+def test_difference_rejects_shape_mismatch() -> None:
+    """Vérifie qu'une ValueError est levée si scores_b n'a pas le bon nombre de colonnes."""
+    labels = np.array([0, 0, 0, 1, 1])
+    scores_a = np.array([0.1, 0.2, 0.3, 0.8, 0.9])
+    scores_b = np.array([0.1, 0.2, 0.3, 0.8])  # 4 colonnes pour 5 labels
+
+    with pytest.raises(ValueError, match="Formes incompatibles"):
+        bootstrap_auroc_difference(labels, scores_a, scores_b, n_resamples=100, seed=0)
