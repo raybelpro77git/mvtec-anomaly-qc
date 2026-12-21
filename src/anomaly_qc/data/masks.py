@@ -5,7 +5,11 @@ blancs marquent le défaut. Une image normale n'en a pas, et son masque est
 entièrement noir.
 """
 
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+
+import numpy as np
+import torch
+from PIL import Image
 
 
 def mask_path_for(rel_path: str) -> str | None:
@@ -41,3 +45,35 @@ def mask_path_for(rel_path: str) -> str | None:
     category, _, defect_type, filename = parts
     stem = PurePosixPath(filename).stem
     return str(PurePosixPath(category, "ground_truth", defect_type, f"{stem}_mask.png"))
+
+
+def load_mask(root: str | Path, rel_path: str, size: int = 224) -> torch.Tensor:
+    """Charge le masque d'une image à la taille des images du modèle.
+
+    Le masque est redimensionné au plus proche voisin : il garde ainsi
+    seulement les valeurs 0 et 255, sans les gris qu'un redimensionnement
+    bilinéaire créerait au bord des défauts. Comme les images, il est étiré
+    en carré sans recadrage, et reste donc aligné avec elles.
+
+    Args:
+        root: Racine du dataset, à laquelle les chemins sont relatifs.
+        rel_path: Chemin de l'image, relatif à ``root``.
+        size: Côté du masque carré en sortie, en pixels.
+
+    Returns:
+        Tenseur booléen de forme ``(size, size)`` : True sur les pixels de
+        défaut. Entièrement False pour une image normale.
+
+    Raises:
+        FileNotFoundError: Si le masque d'une image de défaut est absent.
+    """
+    mask_rel = mask_path_for(rel_path=rel_path)
+
+    if mask_rel is None:
+        return torch.zeros((size, size), dtype=torch.bool)
+
+    with Image.open(Path(root) / mask_rel) as img:
+        mask = img.convert("L")
+        mask = mask.resize((size, size), Image.NEAREST)
+
+    return torch.from_numpy(np.array(mask) > 127)

@@ -2,10 +2,13 @@
 
 from pathlib import Path
 
+import numpy as np
 import pytest
+import torch
+from PIL import Image
 
 from anomaly_qc.data.dataset import load_samples
-from anomaly_qc.data.masks import mask_path_for
+from anomaly_qc.data.masks import load_mask, mask_path_for
 
 # Chemin calculé depuis ce fichier, comme dans test_splits.py
 SPLITS_DIR = Path(__file__).resolve().parent.parent / "splits"
@@ -19,6 +22,17 @@ ALL_SETS = [
     "test_seen",
     "test_unseen",
 ]
+
+
+@pytest.fixture
+def fake_mask_root(tmp_path: Path) -> Path:
+    """Crée une racine MVTec AD minimale contenant un seul masque de défaut."""
+    mask_dir = tmp_path / "carpet" / "ground_truth" / "color"
+    mask_dir.mkdir(parents=True)
+    pixels = np.zeros((100, 100), dtype=np.uint8)
+    pixels[20:60, 30:70] = 255  # un carré blanc : le défaut
+    Image.fromarray(pixels).save(mask_dir / "000_mask.png")
+    return tmp_path
 
 
 def test_mask_path_for_defect() -> None:
@@ -64,3 +78,28 @@ def test_every_committed_defect_has_a_valid_mask_path() -> None:
             if label == 1:
                 result = mask_path_for(rel_path)
                 assert result is not None
+
+
+def test_load_mask_resizes_and_binarises(fake_mask_root: Path) -> None:
+    """Vérifie le redimensionnement et la binarisation d'un masque de défaut."""
+    mask = load_mask(fake_mask_root, "carpet/test/color/000.png", size=10)
+
+    assert mask.shape == (10, 10)
+    assert mask.dtype == torch.bool
+    assert mask[4, 5]
+    assert not mask[0, 0]
+
+
+def test_load_mask_normal_is_all_false(tmp_path: Path) -> None:
+    """Vérifie qu'une image normale renvoie un masque entièrement à False."""
+    mask = load_mask(tmp_path, "carpet/test/good/003.png", size=10)
+
+    assert mask.shape == (10, 10)
+    assert mask.dtype == torch.bool
+    assert not mask.any()
+
+
+def test_load_mask_missing_file_raises(tmp_path: Path) -> None:
+    """Vérifie qu'une FileNotFoundError est levée si le masque est absent."""
+    with pytest.raises(FileNotFoundError):
+        load_mask(tmp_path, "carpet/test/color/000.png", size=10)
