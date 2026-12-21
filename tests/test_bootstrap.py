@@ -188,6 +188,7 @@ def test_difference_of_identical_models_is_zero() -> None:
     assert result["ci_low"] == 0.0
     assert result["ci_high"] == 0.0
     assert result["prob_b_better"] == 0.0
+    assert result["prob_a_better"] == 0.0
 
 
 def test_difference_of_perfect_against_inverted() -> None:
@@ -204,6 +205,7 @@ def test_difference_of_perfect_against_inverted() -> None:
     assert result["ci_low"] == 1.0
     assert result["ci_high"] == 1.0
     assert result["prob_b_better"] == 1.0
+    assert result["prob_a_better"] == 0.0
 
 
 def test_difference_matches_hand_example() -> None:

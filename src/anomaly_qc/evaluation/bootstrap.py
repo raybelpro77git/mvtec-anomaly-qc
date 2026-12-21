@@ -176,8 +176,11 @@ def bootstrap_auroc_difference(
 
     Returns:
         ``diff`` (AUROC moyenne de b moins celle de a, sur le vrai test),
-        ``ci_low`` et ``ci_high`` (bornes de l'intervalle), et
-        ``prob_b_better`` (part des tirages où b fait strictement mieux).
+        ``ci_low`` et ``ci_high`` (bornes de l'intervalle),
+        ``prob_b_better`` (part des tirages où b fait strictement mieux) et
+        ``prob_a_better`` (part des tirages où a fait strictement mieux).
+        Les égalités ne comptent dans aucune des deux : leur part vaut
+        ``1 - prob_b_better - prob_a_better``.
 
     Raises:
         ValueError: Si ``scores_a`` ou ``scores_b`` n'a pas autant de
@@ -199,12 +202,15 @@ def bootstrap_auroc_difference(
         diffs.append(auroc_b - auroc_a)
 
     alpha = 1 - confidence
-    ci_low, ci_high = np.quantile(diffs, [alpha / 2, 1 - alpha / 2])
-    prob_b_better = np.mean(np.array(diffs) > 0)
+    diffs_array = np.array(diffs)
+    ci_low, ci_high = np.quantile(diffs_array, [alpha / 2, 1 - alpha / 2])
+    prob_a_better = np.mean(diffs_array < 0)
+    prob_b_better = np.mean(diffs_array > 0)
 
     return {
         "diff": float(base_diff),
         "ci_low": float(ci_low),
         "ci_high": float(ci_high),
+        "prob_a_better": float(prob_a_better),
         "prob_b_better": float(prob_b_better),
     }
