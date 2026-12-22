@@ -8,7 +8,7 @@ import torch
 from PIL import Image
 
 from anomaly_qc.data.dataset import load_samples
-from anomaly_qc.data.masks import load_mask, mask_path_for
+from anomaly_qc.data.masks import load_mask, load_masks, mask_path_for
 
 # Chemin calculé depuis ce fichier, comme dans test_splits.py
 SPLITS_DIR = Path(__file__).resolve().parent.parent / "splits"
@@ -103,3 +103,32 @@ def test_load_mask_missing_file_raises(tmp_path: Path) -> None:
     """Vérifie qu'une FileNotFoundError est levée si le masque est absent."""
     with pytest.raises(FileNotFoundError):
         load_mask(tmp_path, "carpet/test/color/000.png", size=10)
+
+
+def test_load_masks_stacks_in_order(fake_mask_root: Path) -> None:
+    """Vérifie l'empilement dans l'ordre de samples : une normale, puis un défaut."""
+    samples = [("carpet/test/good/000.png", 0), ("carpet/test/color/000.png", 1)]
+
+    masks = load_masks(fake_mask_root, samples, size=10)
+
+    assert masks.shape == (2, 10, 10)
+    assert not masks[0].any()  # normal
+    assert masks[1, 4, 5]  # défaut
+
+
+def test_load_masks_rejects_empty_defect_mask(tmp_path: Path) -> None:
+    """Vérifie qu'un masque entièrement noir pour un défaut lève une ValueError."""
+    mask_path = tmp_path / "carpet" / "ground_truth" / "hole" / "000_mask.png"
+    mask_path.parent.mkdir(parents=True)
+    Image.new("L", (10, 10), color=0).save(mask_path)
+
+    samples = [("carpet/test/hole/000.png", 1)]
+
+    with pytest.raises(ValueError, match="vide"):
+        load_masks(tmp_path, samples, size=10)
+
+
+def test_load_masks_rejects_empty_samples(fake_mask_root: Path) -> None:
+    """Vérifie qu'une ValueError est levée si la liste d'échantillons est vide."""
+    with pytest.raises(ValueError, match="Liste d'échantillons vide"):
+        load_masks(fake_mask_root, [], size=10)

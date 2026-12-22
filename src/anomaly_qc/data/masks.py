@@ -77,3 +77,45 @@ def load_mask(root: str | Path, rel_path: str, size: int = 224) -> torch.Tensor:
         mask = mask.resize((size, size), Image.NEAREST)
 
     return torch.from_numpy(np.array(mask) > 127)
+
+
+def load_masks(
+    root: str | Path, samples: list[tuple[str, int]], size: int = 224
+) -> torch.Tensor:
+    """Charge les masques de plusieurs images, dans l'ordre de ``samples``.
+
+    L'ordre est celui du loader d'évaluation : le i-ème masque correspond
+    à la i-ème carte de chaleur. Une image de défaut dont le masque est vide
+    est refusée : elle ne compterait dans aucune région de l'AUPRO, et
+    disparaîtrait des métriques sans aucun message.
+
+    Args:
+        root: Racine du dataset, à laquelle les chemins sont relatifs.
+        samples: Couples (chemin, étiquette), par exemple ceux renvoyés par
+            ``make_eval_loader``.
+        size: Côté des masques carrés en sortie, en pixels.
+
+    Returns:
+        Tenseur booléen de forme ``(N, size, size)``.
+
+    Raises:
+        ValueError: Si ``samples`` est vide, ou si une image de défaut a un
+            masque vide.
+        FileNotFoundError: Si le masque d'une image de défaut est absent.
+    """
+    if not samples:
+        raise ValueError(
+            "Liste d'échantillons vide, impossible de charger les masques."
+        )
+
+    list_masks: list[torch.Tensor] = []
+
+    for path, label in samples:
+        mask = load_mask(root, path, size)
+
+        if label == 1 and not mask.any():
+            raise ValueError(f"Masque vide pour une image de défaut : {path}")
+
+        list_masks.append(mask)
+
+    return torch.stack(list_masks)
