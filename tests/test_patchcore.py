@@ -1,4 +1,4 @@
-"""Tests de PatchCore : extracteur, banque de mémoire, coreset, carte d'anomalie, score des images et carte de chaleur."""
+"""Tests de PatchCore : extracteur, banque, coreset, cartes et scores."""
 
 import pytest
 import torch
@@ -9,6 +9,7 @@ from anomaly_qc.models.patchcore import (
     anomaly_maps,
     build_memory_bank,
     greedy_coreset,
+    localize_images,
     score_images,
     upsample_maps,
 )
@@ -311,3 +312,59 @@ def test_upsample_maps_blur_spreads_a_spike() -> None:
     unblurred = upsample_maps(maps, sigma=0.0)
 
     assert blurred.max() < unblurred.max()
+
+
+def test_localize_images_shapes(
+    extractor: PatchFeatureExtractor,
+    dummy_batch: tuple[torch.Tensor, DataLoader],
+) -> None:
+    """Vérifie les formes des cartes, scores et étiquettes, y compris le dernier batch incomplet."""
+    torch.manual_seed(0)
+    memory = torch.randn(10, 384)
+    device = torch.device("cpu")
+
+    _, loader = dummy_batch
+
+    heatmaps, scores, labels = localize_images(
+        extractor, memory, loader, device, size=64
+    )
+
+    assert heatmaps.shape == (3, 64, 64)
+    assert len(scores) == 3
+    assert len(labels) == 3
+
+
+def test_localize_images_scores_match_score_images(
+    extractor: PatchFeatureExtractor,
+    dummy_batch: tuple[torch.Tensor, DataLoader],
+) -> None:
+    """Garantit que les scores et étiquettes de la V3 sont identiques à ceux de la V2."""
+    torch.manual_seed(0)
+    memory = torch.randn(10, 384)
+    device = torch.device("cpu")
+
+    _, loader = dummy_batch
+
+    _, loc_scores, loc_labels = localize_images(
+        extractor, memory, loader, device, size=64
+    )
+    ref_scores, ref_labels = score_images(extractor, memory, loader, device)
+
+    assert loc_scores == pytest.approx(ref_scores, rel=1e-4)
+    assert loc_labels == ref_labels
+
+
+def test_localize_images_rejects_empty_loader(
+    extractor: PatchFeatureExtractor,
+) -> None:
+    """Vérifie qu'un DataLoader vide lève bien une ValueError."""
+    torch.manual_seed(0)
+    memory = torch.randn(10, 384)
+    device = torch.device("cpu")
+    empty_dataset = TensorDataset(
+        torch.empty(0, 3, 64, 64), torch.empty(0, dtype=torch.long)
+    )
+    empty_loader = DataLoader(empty_dataset, batch_size=2)
+
+    with pytest.raises(ValueError, match="vide"):
+        localize_images(extractor, memory, empty_loader, device, size=64)

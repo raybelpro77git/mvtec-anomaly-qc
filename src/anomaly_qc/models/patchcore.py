@@ -279,3 +279,61 @@ def upsample_maps(
     maps = maps.squeeze(1)
 
     return maps
+
+
+@torch.no_grad()
+def localize_images(
+    extractor: PatchFeatureExtractor,
+    memory: torch.Tensor,
+    loader: DataLoader,
+    device: torch.device,
+    *,
+    size: int = 224,
+    sigma: float = 4.0,
+) -> tuple[torch.Tensor, list[float], list[int]]:
+    """Note chaque image et renvoie sa carte de chaleur à la taille de l'image.
+
+    Le score d'une image est le maximum de sa carte brute (28 × 28), avant
+    agrandissement : il est donc identique à celui de ``score_images``, et
+    l'AUROC image de la V3 retombe sur celui de la V2. Les cartes agrandies
+    sont ramenées sur le CPU à chaque batch, pour ne pas les accumuler sur
+    le GPU.
+
+    Args:
+        extractor: Extracteur déjà placé sur ``device``.
+        memory: Coreset de forme ``(M, 384)``, déjà placé sur ``device``.
+        loader: Images à localiser, sans mélange, pour garder l'ordre des chemins.
+        device: Appareil sur lequel envoyer les images.
+        size: Côté des cartes de chaleur en sortie, en pixels.
+        sigma: Écart-type du flou gaussien ; 0 le désactive.
+
+    Returns:
+        Les cartes de chaleur de forme ``(N, size, size)`` sur le CPU, puis
+        les scores et les étiquettes des images, dans l'ordre du loader.
+
+    Raises:
+        ValueError: Si le loader ne contient aucune image.
+    """
+    list_heatmaps: list[torch.Tensor] = []
+    list_scores: list[float] = []
+    list_labels: list[int] = []
+
+    for images, batch_labels in loader:
+        list_labels.extend(batch_labels.tolist())
+
+        images = images.to(device)
+
+        features = extractor(images)
+
+        maps = anomaly_maps(features, memory)
+
+        batch_scores = maps.amax(dim=(1, 2))
+        list_scores.extend(batch_scores.cpu().tolist())
+
+        heatmaps = upsample_maps(maps, size=size, sigma=sigma).cpu()
+        list_heatmaps.append(heatmaps)
+
+    if not list_heatmaps:
+        raise ValueError("Le loader est vide : aucune image à localiser.")
+
+    return torch.cat(list_heatmaps, dim=0), list_scores, list_labels
