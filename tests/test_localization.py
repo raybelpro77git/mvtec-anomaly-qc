@@ -106,15 +106,15 @@ def test_defect_regions_adds_image_offset() -> None:
     np.testing.assert_array_equal(regions[0], np.array([16]))
 
 
-def test_defect_regions_diagonal_pixels_are_separate() -> None:
-    """Deux pixels qui ne se touchent que par un coin forment deux défauts."""
+def test_defect_regions_diagonal_pixels_are_joined() -> None:
+    """Deux pixels qui ne se touchent que par un coin forment un seul défaut (8 voisins)"""
     masks = torch.zeros(1, 4, 4, dtype=torch.bool)
     masks[0, 0, 0] = True
     masks[0, 1, 1] = True
 
     regions = defect_regions(masks)
 
-    assert len(regions) == 2
+    assert len(regions) == 1
 
 
 def test_defect_regions_empty_for_normal_images() -> None:
@@ -207,7 +207,7 @@ def test_defect_hit_rate_perfect(
 
 
 def test_defect_hit_rate_counts_forgotten_defects() -> None:
-    """Un défaut signalé et un défaut oublié donnent un hit rate de 0,5."""
+    """Un défaut signalé et un défaut oublié : la part des défauts signalés vaut 0,5."""
     torch.manual_seed(0)
     maps = torch.rand(1, 10, 10)  # pixels normaux entre 0 et 1
     masks = torch.zeros(1, 10, 10, dtype=torch.bool)
@@ -228,7 +228,7 @@ def test_defect_hit_rate_ignores_coverage() -> None:
     maps[0, 0, 0] = 5.0  # un seul pixel chaud dans tout le défaut
 
     # Contrairement à l'AUPRO (qui pénaliserait une couverture de 1/25 = 4 %
-    # à ce seuil), le hit rate vaut 1.0 dès qu'un seul pixel est détecté.
+    # à ce seuil), la part des défauts signalés vaut 1,0 dès qu'un seul pixel est détecté.
     assert defect_hit_rate(maps, masks) == 1.0
 
 

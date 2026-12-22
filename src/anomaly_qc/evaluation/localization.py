@@ -59,7 +59,9 @@ def defect_regions(masks: torch.Tensor) -> list[np.ndarray]:
 
     Une image peut contenir plusieurs défauts séparés : chacun devient une
     entrée à part, pour que l'AUPRO lui donne le même poids qu'aux autres.
-    Deux pixels sont reliés s'ils se touchent par un côté, pas par un coin.
+    Deux pixels sont reliés s'ils se touchent par un côté ou par un coin
+    (8 voisins), comme dans le code d'évaluation de MVTec : une fissure
+    fine en diagonale reste un seul défaut.
 
     Args:
         masks: Masques booléens de forme ``(N, H, W)``.
@@ -75,7 +77,7 @@ def defect_regions(masks: torch.Tensor) -> list[np.ndarray]:
     regions: list[np.ndarray] = []
 
     for i, mask in enumerate(masks_np):
-        labeled, n = ndimage.label(mask)
+        labeled, n = ndimage.label(mask, structure=np.ones((3, 3)))
         offset = i * h * w
 
         for numero in range(1, n + 1):
