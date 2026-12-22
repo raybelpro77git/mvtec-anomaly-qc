@@ -10,6 +10,26 @@ from scipy import ndimage
 from sklearn.metrics import roc_auc_score
 
 
+def _flatten_checked(
+    maps: torch.Tensor, masks: torch.Tensor
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vérifie les formes et les deux classes, puis aplatit cartes et masques."""
+
+    if maps.shape != masks.shape:
+        raise ValueError(
+            f"Formes incompatibles : cartes {tuple(maps.shape)}, "
+            f"masques {tuple(masks.shape)}."
+        )
+
+    flat_maps = maps.flatten().cpu().numpy()
+    flat_masks = masks.flatten().cpu().numpy()
+
+    if flat_masks.all() or not flat_masks.any():
+        raise ValueError("Il faut au moins un pixel de défaut et un pixel normal.")
+
+    return flat_maps, flat_masks
+
+
 def pixel_auroc(maps: torch.Tensor, masks: torch.Tensor) -> float:
     """Calcule l'AUROC au pixel sur un ensemble d'images de test.
 
@@ -29,17 +49,7 @@ def pixel_auroc(maps: torch.Tensor, masks: torch.Tensor) -> float:
             défaut ou des pixels normaux.
     """
 
-    if maps.shape != masks.shape:
-        raise ValueError(
-            f"Formes incompatibles : cartes {tuple(maps.shape)}, "
-            f"masques {tuple(masks.shape)}."
-        )
-
-    flat_maps = maps.flatten().cpu().numpy()
-    flat_masks = masks.flatten().cpu().numpy()
-
-    if flat_masks.all() or not flat_masks.any():
-        raise ValueError("Il faut au moins un pixel de défaut et un pixel normal.")
+    flat_maps, flat_masks = _flatten_checked(maps, masks)
 
     return float(roc_auc_score(flat_masks, flat_maps))
 
@@ -73,3 +83,48 @@ def defect_regions(masks: torch.Tensor) -> list[np.ndarray]:
             regions.append(indices + offset)
 
     return regions
+
+
+def pro_curve(
+    maps: torch.Tensor, masks: torch.Tensor, *, n_thresholds: int = 200
+) -> tuple[np.ndarray, np.ndarray]:
+    """Calcule la courbe PRO : couverture moyenne des défauts selon les fausses alarmes.
+
+    Pour chaque seuil, de la valeur la plus haute des cartes à la plus basse,
+    les pixels au-dessus du seuil sont allumés. On mesure alors la part des
+    pixels normaux allumés (fausses alarmes), et la couverture de chaque
+    défaut, moyennée sur les défauts : un petit défaut pèse autant qu'un grand.
+
+    Args:
+        maps: Cartes de chaleur de forme ``(N, H, W)``.
+        masks: Masques booléens de même forme, True sur les pixels de défaut.
+        n_thresholds: Nombre de seuils, régulièrement espacés.
+
+    Returns:
+        Les fausses alarmes et le PRO, un point par seuil, des seuils les
+        plus stricts aux plus permissifs.
+
+    Raises:
+        ValueError: Si les formes diffèrent, ou s'il manque des pixels de
+            défaut ou des pixels normaux.
+    """
+    flat_maps, flat_masks = _flatten_checked(maps, masks)
+
+    regions = defect_regions(masks)
+    normal = ~flat_masks
+
+    thresholds = np.linspace(flat_maps.max(), flat_maps.min(), n_thresholds)
+
+    list_fpr: list[float] = []
+    list_pro: list[float] = []
+
+    for t in thresholds:
+        pred = flat_maps >= t
+        fpr = pred[normal].mean()
+
+        list_fpr.append(float(fpr))
+
+        pro = np.mean([pred[region].mean() for region in regions])
+        list_pro.append(float(pro))
+
+    return np.array(list_fpr), np.array(list_pro)

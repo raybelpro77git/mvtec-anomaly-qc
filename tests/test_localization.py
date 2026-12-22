@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from anomaly_qc.evaluation.localization import defect_regions, pixel_auroc
+from anomaly_qc.evaluation.localization import defect_regions, pixel_auroc, pro_curve
 
 
 @pytest.fixture
@@ -116,3 +116,44 @@ def test_defect_regions_empty_for_normal_images() -> None:
     masks = torch.zeros(2, 4, 4, dtype=torch.bool)
 
     assert defect_regions(masks) == []
+
+
+def test_pro_curve_shapes_and_ends(
+    example_map_and_mask: tuple[torch.Tensor, torch.Tensor],
+) -> None:
+    """La courbe a un point par seuil, et va de 0 à 100 % de pixels allumés."""
+    maps, masks = example_map_and_mask
+
+    fpr, pro = pro_curve(maps, masks, n_thresholds=50)
+
+    assert fpr.shape == (50,)
+    assert pro.shape == (50,)
+    assert fpr[-1] == 1.0
+    assert pro[-1] == 1.0
+    assert fpr[0] == 0.0
+
+
+def test_pro_curve_gives_equal_weight_to_each_defect() -> None:
+    """Un grand défaut détecté et un petit défaut raté doivent donner PRO = 0,5."""
+    masks = torch.zeros(1, 10, 10, dtype=torch.bool)
+    masks[0, 0:5, 0:5] = True  # grand défaut : 25 pixels
+    masks[0, 8, 8] = True  # petit défaut : 1 pixel
+    maps = torch.zeros(1, 10, 10)
+    maps[0, 0:5, 0:5] = 1.0  # le grand défaut est allumé, le petit non
+
+    _, pro = pro_curve(maps, masks, n_thresholds=50)
+
+    # Au premier seuil (1.0), recouvrement = 1.0 pour le grand et 0.0 pour le petit
+    assert pro[0] == pytest.approx(0.5)
+
+
+def test_pro_curve_is_monotonic(
+    example_map_and_mask: tuple[torch.Tensor, torch.Tensor],
+) -> None:
+    """Quand le seuil baisse, FPR et PRO ne doivent jamais diminuer."""
+    maps, masks = example_map_and_mask
+
+    fpr, pro = pro_curve(maps, masks, n_thresholds=50)
+
+    assert np.all(np.diff(fpr) >= 0)
+    assert np.all(np.diff(pro) >= 0)
