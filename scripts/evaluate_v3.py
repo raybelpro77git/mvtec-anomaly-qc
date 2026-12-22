@@ -10,7 +10,7 @@ from sklearn.metrics import roc_auc_score
 
 from anomaly_qc.data.dataset import load_samples
 from anomaly_qc.data.masks import load_masks
-from anomaly_qc.evaluation.localization import aupro, pixel_auroc
+from anomaly_qc.evaluation.localization import aupro, defect_hit_rate, pixel_auroc
 from anomaly_qc.models.patchcore import PatchFeatureExtractor, localize_images
 from anomaly_qc.tracking import file_sha256, git_info, log_predictions
 from anomaly_qc.training.patchcore_pipeline import (
@@ -52,9 +52,9 @@ def evaluate_fold_localization(
 
     Returns:
         Les métriques de chaque ensemble (``auroc``, ``pixel_auroc``,
-        ``aupro_30`` et ``aupro_05``, préfixées par le nom de l'ensemble), et
-        une ligne de prédiction par image, avec ``set``, ``path``, ``label``
-        et ``score``.
+        ``aupro_30``, ``aupro_05`` et ``hit_05``, préfixées par le nom de
+        l'ensemble), et une ligne de prédiction par image, avec ``set``,
+        ``path``, ``label`` et ``score``.
     """
     metrics: dict[str, float] = {}
     predictions: list[dict[str, Any]] = []
@@ -79,6 +79,7 @@ def evaluate_fold_localization(
         metrics[f"{set_name}_pixel_auroc"] = pixel_auroc(heatmaps, masks)
         metrics[f"{set_name}_aupro_30"] = aupro(heatmaps, masks, max_fpr=0.3)
         metrics[f"{set_name}_aupro_05"] = aupro(heatmaps, masks, max_fpr=0.05)
+        metrics[f"{set_name}_hit_05"] = defect_hit_rate(heatmaps, masks, max_fpr=0.05)
 
         # strict=True : une différence de longueur entre les samples et les
         # scores lèverait une erreur au lieu de décaler les lignes en silence.
@@ -98,12 +99,14 @@ def evaluate_fold_localization(
 def parse_args() -> argparse.Namespace:
     """Lit les options de la ligne de commande."""
     parser = argparse.ArgumentParser(
-        description="Évaluation de la localisation des défauts par PatchCore (V3) sur MVTec AD."
+        description=(
+            "Évaluation de la localisation des défauts par PatchCore (V3) sur MVTec AD."
+        )
     )
     parser.add_argument(
         "--experiment",
-        default="v3-localisation",
-        help="Nom de l'expérience MLflow (défaut : v3-localisation).",
+        default="v3-localisation-8n",
+        help="Nom de l'expérience MLflow (défaut : v3-localisation-8n).",
     )
     parser.add_argument(
         "--root",
@@ -165,6 +168,7 @@ def main() -> None:
         "layers": "layer2+layer3",
         "heatmap_size": HEATMAP_SIZE,
         "blur_sigma": BLUR_SIGMA,
+        "region_connectivity": 8,
     }
     print(f"Configuration : {config}")
     print(f"Expérience MLflow : {args.experiment}\n")
@@ -219,10 +223,10 @@ def main() -> None:
 
             print(
                 f"[{i}/{n_runs}] {category} / {fold_path.stem} : "
-                f"image seen {metrics['test_seen_auroc']:.3f} / "
-                f"unseen {metrics['test_unseen_auroc']:.3f} | "
-                f"AUPRO@0,3 seen {metrics['test_seen_aupro_30']:.3f} / "
-                f"unseen {metrics['test_unseen_aupro_30']:.3f}"
+                f"image unseen {metrics['test_unseen_auroc']:.3f} | "
+                f"AUPRO@0,3 {metrics['test_unseen_aupro_30']:.3f} | "
+                f"AUPRO@0,05 {metrics['test_unseen_aupro_05']:.3f} | "
+                f"signalés@0,05 {metrics['test_unseen_hit_05']:.3f}"
             )
 
     print(f"\n{n_runs} runs terminés.")
