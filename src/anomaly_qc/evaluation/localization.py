@@ -4,7 +4,9 @@ Chaque pixel des images de test devient un exemple : les pixels des masques
 marquent les défauts, et la carte de chaleur donne le score de chaque pixel.
 """
 
+import numpy as np
 import torch
+from scipy import ndimage
 from sklearn.metrics import roc_auc_score
 
 
@@ -40,3 +42,34 @@ def pixel_auroc(maps: torch.Tensor, masks: torch.Tensor) -> float:
         raise ValueError("Il faut au moins un pixel de défaut et un pixel normal.")
 
     return float(roc_auc_score(flat_masks, flat_maps))
+
+
+def defect_regions(masks: torch.Tensor) -> list[np.ndarray]:
+    """Sépare les défauts des masques : une entrée par zone de défaut connexe.
+
+    Une image peut contenir plusieurs défauts séparés : chacun devient une
+    entrée à part, pour que l'AUPRO lui donne le même poids qu'aux autres.
+    Deux pixels sont reliés s'ils se touchent par un côté, pas par un coin.
+
+    Args:
+        masks: Masques booléens de forme ``(N, H, W)``.
+
+    Returns:
+        Pour chaque défaut, les positions de ses pixels dans les masques
+        aplatis par ``flatten()``, toutes images confondues.
+    """
+
+    masks_np = masks.cpu().numpy()
+    _, h, w = masks_np.shape
+
+    regions: list[np.ndarray] = []
+
+    for i, mask in enumerate(masks_np):
+        labeled, n = ndimage.label(mask)
+        offset = i * h * w
+
+        for numero in range(1, n + 1):
+            indices = np.flatnonzero(labeled == numero)
+            regions.append(indices + offset)
+
+    return regions

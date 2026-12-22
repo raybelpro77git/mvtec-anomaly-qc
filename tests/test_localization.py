@@ -1,9 +1,10 @@
 """Tests unitaires pour les métriques de localisation des défauts."""
 
+import numpy as np
 import pytest
 import torch
 
-from anomaly_qc.evaluation.localization import pixel_auroc
+from anomaly_qc.evaluation.localization import defect_regions, pixel_auroc
 
 
 @pytest.fixture
@@ -65,3 +66,53 @@ def test_pixel_auroc_rejects_single_class(
 
     with pytest.raises(ValueError, match="au moins"):
         pixel_auroc(maps, masks)
+
+
+def test_defect_regions_separates_two_defects() -> None:
+    """Vérifie que deux taches distinctes sont bien séparées et ordonnées."""
+    masks = torch.tensor(
+        [
+            [
+                [1, 1, 0, 0],
+                [1, 0, 0, 1],
+                [0, 0, 0, 1],
+                [0, 0, 0, 0],
+            ]
+        ],
+        dtype=torch.bool,
+    )
+
+    regions = defect_regions(masks)
+
+    assert len(regions) == 2
+    np.testing.assert_array_equal(regions[0], np.array([0, 1, 4]))
+    np.testing.assert_array_equal(regions[1], np.array([7, 11]))
+
+
+def test_defect_regions_adds_image_offset() -> None:
+    """Vérifie que le décalage i * H * W est bien appliqué aux images suivantes."""
+    masks = torch.zeros(2, 4, 4, dtype=torch.bool)
+    masks[1, 0, 0] = True  # image 1, position locale 0 -> position globale 16
+
+    regions = defect_regions(masks)
+
+    assert len(regions) == 1
+    np.testing.assert_array_equal(regions[0], np.array([16]))
+
+
+def test_defect_regions_diagonal_pixels_are_separate() -> None:
+    """Deux pixels qui ne se touchent que par un coin forment deux défauts."""
+    masks = torch.zeros(1, 4, 4, dtype=torch.bool)
+    masks[0, 0, 0] = True
+    masks[0, 1, 1] = True
+
+    regions = defect_regions(masks)
+
+    assert len(regions) == 2
+
+
+def test_defect_regions_empty_for_normal_images() -> None:
+    """Des masques entièrement faux ne produisent aucune région."""
+    masks = torch.zeros(2, 4, 4, dtype=torch.bool)
+
+    assert defect_regions(masks) == []
