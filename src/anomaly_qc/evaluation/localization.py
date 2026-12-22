@@ -128,3 +128,48 @@ def pro_curve(
         list_pro.append(float(pro))
 
     return np.array(list_fpr), np.array(list_pro)
+
+
+def aupro(
+    maps: torch.Tensor,
+    masks: torch.Tensor,
+    *,
+    max_fpr: float = 0.3,
+    n_thresholds: int = 200,
+) -> float:
+    """Calcule l'AUPRO : couverture moyenne des défauts jusqu'à ``max_fpr`` de fausses alarmes.
+
+    L'aire sous la courbe PRO, entre 0 et ``max_fpr``, est divisée par
+    ``max_fpr`` : le résultat est la couverture moyenne des défauts sur cette
+    plage, chaque défaut ayant le même poids. Il vaut 1 pour une localisation
+    parfaite, et environ ``max_fpr / 2`` pour des scores au hasard.
+
+    Args:
+        maps: Cartes de chaleur de forme ``(N, H, W)``.
+        masks: Masques booléens de même forme, True sur les pixels de défaut.
+        max_fpr: Borne de la plage de fausses alarmes intégrée ; 0,3 par
+            convention sur MVTec AD.
+        n_thresholds: Nombre de seuils de la courbe PRO.
+
+    Returns:
+        L'AUPRO, entre 0 et 1.
+
+    Raises:
+        ValueError: Si ``max_fpr`` n'est pas dans ]0, 1], si les formes
+            diffèrent, ou s'il manque des pixels de défaut ou des pixels normaux.
+    """
+    if not 0 < max_fpr <= 1:
+        raise ValueError(f"max_fpr doit être dans ]0, 1], reçu : {max_fpr}.")
+
+    fpr, pro = pro_curve(maps, masks, n_thresholds=n_thresholds)
+
+    # aucun seuil ne tombe pile sur max_fpr : on estime le PRO à cette borne
+    pro_at_max = np.interp(max_fpr, fpr, pro)
+
+    keep = fpr <= max_fpr
+
+    x = np.append(fpr[keep], max_fpr)
+    y = np.append(pro[keep], pro_at_max)
+
+    area = np.trapezoid(y, x)
+    return float(area / max_fpr)

@@ -4,7 +4,12 @@ import numpy as np
 import pytest
 import torch
 
-from anomaly_qc.evaluation.localization import defect_regions, pixel_auroc, pro_curve
+from anomaly_qc.evaluation.localization import (
+    aupro,
+    defect_regions,
+    pixel_auroc,
+    pro_curve,
+)
 
 
 @pytest.fixture
@@ -157,3 +162,35 @@ def test_pro_curve_is_monotonic(
 
     assert np.all(np.diff(fpr) >= 0)
     assert np.all(np.diff(pro) >= 0)
+
+
+@pytest.mark.parametrize("max_fpr", [0.3, 0.05])
+def test_aupro_perfect_localization(
+    example_map_and_mask: tuple[torch.Tensor, torch.Tensor],
+    max_fpr: float,
+) -> None:
+    """Tous les pixels de défaut sont couverts avant la première fausse alarme."""
+    maps, masks = example_map_and_mask
+
+    assert aupro(maps, masks, max_fpr=max_fpr) == pytest.approx(1.0)
+
+
+def test_aupro_worst_localization() -> None:
+    """Le défaut a le score le plus bas : sur [0 ; 0,3], le PRO vaut 0 partout."""
+    masks = torch.zeros(1, 2, 2, dtype=torch.bool)
+    masks[0, 0, 0] = True  # 1 pixel de défaut
+    maps = torch.tensor([[[0.0, 1.0], [2.0, 3.0]]])  # défaut à 0, normaux à 1, 2, 3
+
+    assert aupro(maps, masks, max_fpr=0.3) == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("max_fpr", [0.0, -0.1, 1.5])
+def test_aupro_rejects_invalid_max_fpr(
+    example_map_and_mask: tuple[torch.Tensor, torch.Tensor],
+    max_fpr: float,
+) -> None:
+    """Vérifie qu'une ValueError est levée si max_fpr n'est pas dans ]0, 1]."""
+    maps, masks = example_map_and_mask
+
+    with pytest.raises(ValueError, match="max_fpr"):
+        aupro(maps, masks, max_fpr=max_fpr)
