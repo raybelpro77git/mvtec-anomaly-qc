@@ -6,6 +6,7 @@ import torch
 
 from anomaly_qc.evaluation.localization import (
     aupro,
+    defect_hit_rate,
     defect_regions,
     pixel_auroc,
     pro_curve,
@@ -194,3 +195,50 @@ def test_aupro_rejects_invalid_max_fpr(
 
     with pytest.raises(ValueError, match="max_fpr"):
         aupro(maps, masks, max_fpr=max_fpr)
+
+
+def test_defect_hit_rate_perfect(
+    example_map_and_mask: tuple[torch.Tensor, torch.Tensor],
+) -> None:
+    """Tous les pixels de défaut dépassent les pixels normaux : la part des défauts signalés vaut 1,0."""
+    maps, masks = example_map_and_mask
+
+    assert defect_hit_rate(maps, masks) == 1.0
+
+
+def test_defect_hit_rate_counts_forgotten_defects() -> None:
+    """Un défaut signalé et un défaut oublié donnent un hit rate de 0,5."""
+    torch.manual_seed(0)
+    maps = torch.rand(1, 10, 10)  # pixels normaux entre 0 et 1
+    masks = torch.zeros(1, 10, 10, dtype=torch.bool)
+    masks[0, 1, 1] = True  # défaut signalé
+    maps[0, 1, 1] = 5.0
+    masks[0, 8, 8] = True  # défaut oublié
+    maps[0, 8, 8] = -1.0
+
+    assert defect_hit_rate(maps, masks) == 0.5
+
+
+def test_defect_hit_rate_ignores_coverage() -> None:
+    """Un seul pixel chaud suffit à signaler un grand défaut de 5 × 5."""
+    torch.manual_seed(0)
+    maps = torch.rand(1, 10, 10)  # pixels normaux entre 0 et 1
+    masks = torch.zeros(1, 10, 10, dtype=torch.bool)
+    masks[0, 0:5, 0:5] = True  # grand défaut de 25 pixels
+    maps[0, 0, 0] = 5.0  # un seul pixel chaud dans tout le défaut
+
+    # Contrairement à l'AUPRO (qui pénaliserait une couverture de 1/25 = 4 %
+    # à ce seuil), le hit rate vaut 1.0 dès qu'un seul pixel est détecté.
+    assert defect_hit_rate(maps, masks) == 1.0
+
+
+@pytest.mark.parametrize("max_fpr", [0.0, -0.1, 1.5])
+def test_defect_hit_rate_rejects_invalid_max_fpr(
+    example_map_and_mask: tuple[torch.Tensor, torch.Tensor],
+    max_fpr: float,
+) -> None:
+    """Vérifie qu'une ValueError est levée si max_fpr n'est pas dans ]0, 1]."""
+    maps, masks = example_map_and_mask
+
+    with pytest.raises(ValueError, match="max_fpr"):
+        defect_hit_rate(maps, masks, max_fpr=max_fpr)

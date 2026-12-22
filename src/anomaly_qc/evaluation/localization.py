@@ -173,3 +173,42 @@ def aupro(
 
     area = np.trapezoid(y, x)
     return float(area / max_fpr)
+
+
+def defect_hit_rate(
+    maps: torch.Tensor, masks: torch.Tensor, *, max_fpr: float = 0.05
+) -> float:
+    """Calcule la part des défauts signalés à un taux de fausses alarmes donné.
+
+    Le seuil est choisi pour que ``max_fpr`` des pixels normaux le dépassent
+    (le centile ``1 - max_fpr`` des pixels normaux). Un défaut est signalé si
+    au moins un de ses pixels atteint ce seuil : la carte montre alors
+    l'endroit du défaut, même si elle n'en couvre qu'une partie. La mesure
+    est faite par défaut, comme l'AUPRO, mais elle ne regarde pas la part
+    couverte : elle distingue des défauts tous un peu couverts de défauts
+    couverts pour les uns et oubliés pour les autres.
+
+    Args:
+        maps: Cartes de chaleur de forme ``(N, H, W)``.
+        masks: Masques booléens de même forme, True sur les pixels de défaut.
+        max_fpr: Part des pixels normaux allumés à tort, dans ]0, 1].
+
+    Returns:
+        La part des défauts signalés, entre 0 et 1.
+
+    Raises:
+        ValueError: Si ``max_fpr`` n'est pas dans ]0, 1], si les formes
+            diffèrent, ou s'il manque des pixels de défaut ou des pixels normaux.
+    """
+    if not 0 < max_fpr <= 1:
+        raise ValueError(f"max_fpr doit être dans ]0, 1], reçu : {max_fpr}.")
+
+    flat_maps, flat_masks = _flatten_checked(maps, masks)
+    normal = ~flat_masks
+
+    threshold = np.quantile(flat_maps[normal], 1 - max_fpr)
+
+    regions = defect_regions(masks)
+
+    hits = sum(flat_maps[region].max() >= threshold for region in regions)
+    return hits / len(regions)
