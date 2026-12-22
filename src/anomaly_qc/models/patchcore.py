@@ -10,6 +10,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 from torchvision.models import ResNet18_Weights, resnet18
 from torchvision.models.feature_extraction import create_feature_extractor
+from torchvision.transforms.v2.functional import gaussian_blur
 
 
 class PatchFeatureExtractor(nn.Module):
@@ -243,3 +244,38 @@ def score_images(
         labels.extend(batch_labels.tolist())
 
     return scores, labels
+
+
+def upsample_maps(
+    maps: torch.Tensor, *, size: int = 224, sigma: float = 4.0
+) -> torch.Tensor:
+    """Agrandit les cartes d'anomalie à la taille de l'image, puis les lisse.
+
+    L'agrandissement est bilinéaire : les cartes contiennent des distances
+    continues, et une interpolation entre deux cases voisines ne crée pas de
+    valeur fausse. Le flou gaussien efface ensuite les marches de la grille
+    des patchs. sigma = 4 est la valeur de l'article de PatchCore, fixée
+    d'avance plutôt que réglée sur le test.
+
+    Args:
+        maps: Cartes d'anomalie de forme ``(B, H, W)``, par exemple 28 × 28.
+        size: Côté des cartes carrées en sortie, en pixels.
+        sigma: Écart-type du flou gaussien, en pixels de la carte agrandie.
+            0 désactive le lissage.
+
+    Returns:
+        Cartes de forme ``(B, size, size)``.
+    """
+    maps = maps.unsqueeze(1)
+
+    maps = F.interpolate(maps, size=(size, size), mode="bilinear", align_corners=False)
+
+    if sigma > 0:
+        kernel_size = 2 * int(4 * sigma + 0.5) + 1
+        maps = gaussian_blur(
+            maps, kernel_size=[kernel_size, kernel_size], sigma=[sigma, sigma]
+        )
+
+    maps = maps.squeeze(1)
+
+    return maps

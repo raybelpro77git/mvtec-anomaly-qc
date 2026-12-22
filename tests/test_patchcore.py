@@ -1,4 +1,4 @@
-"""Tests de PatchCore : extracteur de patchs, banque de mémoire, coreset et carte d'anomalie et score des images."""
+"""Tests de PatchCore : extracteur, banque de mémoire, coreset, carte d'anomalie, score des images et carte de chaleur."""
 
 import pytest
 import torch
@@ -10,6 +10,7 @@ from anomaly_qc.models.patchcore import (
     build_memory_bank,
     greedy_coreset,
     score_images,
+    upsample_maps,
 )
 
 
@@ -270,3 +271,43 @@ def test_score_images_matches_anomaly_maps(extractor: PatchFeatureExtractor) -> 
 
     assert scores == pytest.approx(expected, rel=1e-4)
     assert labels == [0, 1, 0]
+
+
+def test_upsample_maps_shape() -> None:
+    """Vérifie la forme de sortie pour la taille par défaut et une autre taille."""
+    torch.manual_seed(0)
+    maps = torch.randn(2, 28, 28)
+
+    assert upsample_maps(maps).shape == (2, 224, 224)
+    assert upsample_maps(maps, size=56).shape == (2, 56, 56)
+
+
+def test_upsample_maps_keeps_constant_maps() -> None:
+    """Vérifie qu'une carte constante le reste (y compris sur les bords)."""
+    maps = torch.full((1, 28, 28), 3.0)
+
+    out = upsample_maps(maps)
+
+    torch.testing.assert_close(out, torch.full((1, 224, 224), 3.0))
+
+
+def test_upsample_maps_keeps_the_anomaly_location() -> None:
+    """Vérifie que le maximum reste dans le bloc 8×8 de la case d'origine."""
+    maps = torch.zeros(1, 28, 28)
+    maps[0, 5, 10] = 10.0
+
+    out = upsample_maps(maps)
+
+    row, col = divmod(out[0].argmax().item(), 224)
+    assert row // 8 == 5 and col // 8 == 10
+
+
+def test_upsample_maps_blur_spreads_a_spike() -> None:
+    """Vérifie que le flou gaussien étale le pic (max plus faible qu'à sigma=0)."""
+    maps = torch.zeros(1, 28, 28)
+    maps[0, 5, 10] = 10.0
+
+    blurred = upsample_maps(maps, sigma=4.0)
+    unblurred = upsample_maps(maps, sigma=0.0)
+
+    assert blurred.max() < unblurred.max()
