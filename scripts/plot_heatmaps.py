@@ -1,4 +1,10 @@
-"""Génère une figure d'analyse des cartes de chaleur PatchCore sur un fold."""
+"""Génère une figure d'analyse des cartes de chaleur PatchCore sur un fold.
+
+Affiche aussi, pour chaque image défectueuse, le score, le statut, la distance
+du pic et les régions oubliées. La figure part dans reports/figures/ : en PNG à
+150 dpi par défaut pour l'analyse, en JPEG à 100 dpi pour le README
+(--format jpg --dpi 100).
+"""
 
 import argparse
 from pathlib import Path
@@ -46,7 +52,7 @@ def parse_args() -> argparse.Namespace:
         "--n-rows",
         type=int,
         default=6,
-        help="Nombre de lignes dans la figure (défaut : 6).",
+        help="Nombre de lignes dans la figure (défaut : 6, minimum : 3).",
     )
     parser.add_argument(
         "--max-fpr",
@@ -78,7 +84,26 @@ def parse_args() -> argparse.Namespace:
         default=REPO_ROOT / "reports" / "figures",
         help="Dossier de sortie pour la figure.",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--dpi",
+        type=int,
+        default=150,
+        help="Résolution de la figure en points par pouce (défaut : 150).",
+    )
+    parser.add_argument(
+        "--format",
+        dest="fmt",
+        choices=["png", "jpg"],
+        default="png",
+        help="Format : png (sans perte) ou jpg (plus léger, pour le README).",
+    )
+
+    args = parser.parse_args()
+    if args.n_rows < 3:
+        parser.error(
+            "--n-rows doit être au moins 3 (cas bien signalé + normale + au moins 1 défaut)."
+        )
+    return args
 
 
 def main() -> None:
@@ -239,8 +264,11 @@ def main() -> None:
         threshold=threshold,
     )
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = args.out_dir / f"heatmaps_{args.category}_{args.held_out}.png"
-    fig.savefig(out_path, dpi=150)
+    out_path = args.out_dir / f"heatmaps_{args.category}_{args.held_out}.{args.fmt}"
+    # Le JPEG perd un peu de détail mais divise la taille par 10 environ sur les
+    # textures ; qualité 85 = pas de différence visible à l'écran.
+    save_kwargs = {"pil_kwargs": {"quality": 85}} if args.fmt == "jpg" else {}
+    fig.savefig(out_path, dpi=args.dpi, **save_kwargs)
     print(f"Figure enregistrée dans : {out_path}")
 
 
