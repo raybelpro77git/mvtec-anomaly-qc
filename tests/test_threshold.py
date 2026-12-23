@@ -3,7 +3,11 @@
 import numpy as np
 import pytest
 
-from anomaly_qc.evaluation.threshold import error_rates, expected_cost
+from anomaly_qc.evaluation.threshold import (
+    cost_optimal_threshold,
+    error_rates,
+    expected_cost,
+)
 
 SCORES = np.array([0.1, 0.2, 0.3, 0.8, 0.9])
 LABELS = np.array([0, 0, 0, 1, 1])
@@ -64,6 +68,43 @@ def test_expected_cost_rejects_invalid_prevalence(bad_prevalence: float) -> None
             SCORES,
             LABELS,
             threshold=0.5,
+            prevalence=bad_prevalence,
+            cost_ratio=50.0,
+        )
+
+
+def test_cost_optimal_threshold_separable() -> None:
+    """Scores séparables : le seuil optimal est le milieu 0,55, pour un coût nul."""
+    threshold, cost = cost_optimal_threshold(SCORES, LABELS)
+    assert threshold == pytest.approx(0.55)
+    assert cost == pytest.approx(0.0)
+
+
+def test_cost_optimal_threshold_follows_cost_ratio() -> None:
+    """Avec chevauchement, un coût élevé pour les défauts fait baisser le seuil."""
+    scores = [0.1, 0.2, 0.6, 0.5, 0.9]
+    labels = [0, 0, 0, 1, 1]
+
+    low_ratio_threshold, _ = cost_optimal_threshold(
+        scores, labels, prevalence=0.01, cost_ratio=1.0
+    )
+    high_ratio_threshold, _ = cost_optimal_threshold(
+        scores, labels, prevalence=0.01, cost_ratio=1000.0
+    )
+
+    assert low_ratio_threshold == pytest.approx(0.75)
+    assert high_ratio_threshold == pytest.approx(0.35)
+
+
+@pytest.mark.parametrize("bad_prevalence", [0.0, 1.0, -0.1])
+def test_cost_optimal_threshold_rejects_invalid_prevalence(
+    bad_prevalence: float,
+) -> None:
+    """Une prévalence invalide remonte la ValueError de expected_cost."""
+    with pytest.raises(ValueError, match="prevalence"):
+        cost_optimal_threshold(
+            SCORES,
+            LABELS,
             prevalence=bad_prevalence,
             cost_ratio=50.0,
         )

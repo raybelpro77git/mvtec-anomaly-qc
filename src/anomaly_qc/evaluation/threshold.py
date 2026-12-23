@@ -95,3 +95,56 @@ def expected_cost(
 
     fnr, fpr = error_rates(scores, labels, threshold)
     return cost_ratio * prevalence * fnr + (1 - prevalence) * fpr
+
+
+def cost_optimal_threshold(
+    scores: np.ndarray,
+    labels: np.ndarray,
+    *,
+    prevalence: float = 0.01,
+    cost_ratio: float = 50.0,
+) -> tuple[float, float]:
+    """Choisit le seuil qui minimise le coût moyen des erreurs.
+
+    Le coût ne change qu'en traversant un score : on teste donc un seuil au
+    milieu de chaque paire de scores voisins, plus un seuil sous le plus
+    petit (tout rejeter) et un au-dessus du plus grand (tout accepter). Un
+    milieu laisse la même marge des deux côtés. À coût égal, le seuil le
+    plus bas est gardé : on préfère rater moins de défauts.
+
+    Args:
+        scores: Scores image de la validation, jamais ceux du test.
+        labels: Étiquettes, 1 pour un défaut, 0 pour une normale.
+        prevalence: Part de pièces défectueuses en production, dans ]0, 1[.
+        cost_ratio: Coût d'un défaut raté divisé par celui d'une fausse alarme.
+
+    Returns:
+        Le seuil choisi et son coût moyen par pièce.
+
+    Raises:
+        ValueError: Pour les cas de ``expected_cost`` et ``error_rates``.
+    """
+    scores = np.asarray(scores, dtype=float)
+    labels = np.asarray(labels)
+
+    if scores.size == 0:
+        raise ValueError("scores ne doit pas être vide.")
+
+    unique = np.unique(scores)
+    mid_points = (unique[:-1] + unique[1:]) / 2
+    thresholds = np.concatenate(([unique[0] - 1], mid_points, [unique[-1] + 1]))
+
+    costs = [
+        expected_cost(
+            scores,
+            labels,
+            threshold,
+            prevalence=prevalence,
+            cost_ratio=cost_ratio,
+        )
+        for threshold in thresholds
+    ]
+
+    id_min_cost = np.argmin(costs)
+
+    return float(thresholds[id_min_cost]), float(costs[id_min_cost])
