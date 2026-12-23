@@ -34,24 +34,29 @@ def file_sha256(path: str | Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _run_git(*args: str) -> str:
+def _run_git(*args: str, repo_dir: str | Path | None = None) -> str:
     """Lance une commande git dans le dépôt du projet et renvoie sa sortie.
 
-    cwd = le dossier de ce fichier : git remonte les dossiers parents jusqu'au
-    dépôt, quel que soit le dossier depuis lequel le script est lancé.
-    La commande est passée mot par mot dans une liste, sans shell : aucun
-    caractère spécial ne peut être interprété par erreur.
+    Par défaut, cwd = le dossier de ce fichier : git remonte les dossiers
+    parents jusqu'au dépôt, quel que soit le dossier depuis lequel le script
+    est lancé.
+
+    Args:
+        *args: Arguments passés à la commande git.
+        repo_dir: Dossier dans lequel lancer git ; par défaut, celui de ce
+            fichier, pour trouver le dépôt du projet. Les tests passent un
+            dépôt temporaire.
     """
     return subprocess.run(
         ["git", *args],
-        cwd=Path(__file__).parent,
+        cwd=repo_dir if repo_dir is not None else Path(__file__).parent,
         capture_output=True,
         text=True,
         check=True,
     ).stdout.strip()
 
 
-def git_info() -> dict[str, str | bool]:
+def git_info(repo_dir: str | Path | None = None) -> dict[str, str | bool]:
     """Renvoie la version du code : le commit actuel et l'état du dépôt.
 
     Enregistré dans chaque run MLflow, le commit permet de retrouver le code
@@ -60,19 +65,27 @@ def git_info() -> dict[str, str | bool]:
     commit : "dirty" le signale. Les fichiers exclus de git, comme les
     scratch_*.py, ne comptent pas.
 
+    Args:
+        repo_dir: Dossier dans lequel lancer git ; par défaut, celui de ce
+            fichier, pour trouver le dépôt du projet. Les tests passent un
+            dépôt temporaire.
+
     Returns:
         Un dictionnaire avec :
-            - "commit" : l'empreinte complète du commit (40 caractères) ;
-            - "dirty" : True si des fichiers suivis ont des modifications
-              non commitées.
+        - "commit" : l'empreinte complète du commit (40 caractères) ;
+        - "dirty" : True si des fichiers suivis ont des modifications
+          non commitées.
 
     Raises:
         subprocess.CalledProcessError: Si git échoue, par exemple hors d'un
             dépôt git.
     """
-    commit = _run_git("rev-parse", "HEAD")
-    # Sortie vide = aucun fichier modifié ; une chaîne vide vaut False.
-    dirty = bool(_run_git("status", "--porcelain"))
+    commit = _run_git("rev-parse", "HEAD", repo_dir=repo_dir)
+    # --untracked-files=no : seuls les fichiers suivis comptent. Une figure ou
+    # un fichier nouveau ne change pas le code qui a tourné.
+    dirty = bool(
+        _run_git("status", "--porcelain", "--untracked-files=no", repo_dir=repo_dir)
+    )
 
     return {"commit": commit, "dirty": dirty}
 

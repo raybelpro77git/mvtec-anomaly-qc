@@ -1,4 +1,4 @@
-"""Tests de PatchCore : extracteur de patchs, banque de mémoire, coreset et carte d'anomalie et score des images."""
+"""Tests de PatchCore : extracteur, banque, coreset, cartes et scores."""
 
 import pytest
 import torch
@@ -9,7 +9,9 @@ from anomaly_qc.models.patchcore import (
     anomaly_maps,
     build_memory_bank,
     greedy_coreset,
+    localize_images,
     score_images,
+    upsample_maps,
 )
 
 
@@ -270,3 +272,99 @@ def test_score_images_matches_anomaly_maps(extractor: PatchFeatureExtractor) -> 
 
     assert scores == pytest.approx(expected, rel=1e-4)
     assert labels == [0, 1, 0]
+
+
+def test_upsample_maps_shape() -> None:
+    """Vérifie la forme de sortie pour la taille par défaut et une autre taille."""
+    torch.manual_seed(0)
+    maps = torch.randn(2, 28, 28)
+
+    assert upsample_maps(maps).shape == (2, 224, 224)
+    assert upsample_maps(maps, size=56).shape == (2, 56, 56)
+
+
+def test_upsample_maps_keeps_constant_maps() -> None:
+    """Vérifie qu'une carte constante le reste (y compris sur les bords)."""
+    maps = torch.full((1, 28, 28), 3.0)
+
+    out = upsample_maps(maps)
+
+    torch.testing.assert_close(out, torch.full((1, 224, 224), 3.0))
+
+
+def test_upsample_maps_keeps_the_anomaly_location() -> None:
+    """Vérifie que le maximum reste dans le bloc 8×8 de la case d'origine."""
+    maps = torch.zeros(1, 28, 28)
+    maps[0, 5, 10] = 10.0
+
+    out = upsample_maps(maps)
+
+    row, col = divmod(out[0].argmax().item(), 224)
+    assert row // 8 == 5 and col // 8 == 10
+
+
+def test_upsample_maps_blur_spreads_a_spike() -> None:
+    """Vérifie que le flou gaussien étale le pic (max plus faible qu'à sigma=0)."""
+    maps = torch.zeros(1, 28, 28)
+    maps[0, 5, 10] = 10.0
+
+    blurred = upsample_maps(maps, sigma=4.0)
+    unblurred = upsample_maps(maps, sigma=0.0)
+
+    assert blurred.max() < unblurred.max()
+
+
+def test_localize_images_shapes(
+    extractor: PatchFeatureExtractor,
+    dummy_batch: tuple[torch.Tensor, DataLoader],
+) -> None:
+    """Vérifie les formes des cartes, scores et étiquettes, y compris le dernier batch incomplet."""
+    torch.manual_seed(0)
+    memory = torch.randn(10, 384)
+    device = torch.device("cpu")
+
+    _, loader = dummy_batch
+
+    heatmaps, scores, labels = localize_images(
+        extractor, memory, loader, device, size=64
+    )
+
+    assert heatmaps.shape == (3, 64, 64)
+    assert len(scores) == 3
+    assert len(labels) == 3
+
+
+def test_localize_images_scores_match_score_images(
+    extractor: PatchFeatureExtractor,
+    dummy_batch: tuple[torch.Tensor, DataLoader],
+) -> None:
+    """Garantit que les scores et étiquettes de la V3 sont identiques à ceux de la V2."""
+    torch.manual_seed(0)
+    memory = torch.randn(10, 384)
+    device = torch.device("cpu")
+
+    _, loader = dummy_batch
+
+    _, loc_scores, loc_labels = localize_images(
+        extractor, memory, loader, device, size=64
+    )
+    ref_scores, ref_labels = score_images(extractor, memory, loader, device)
+
+    assert loc_scores == pytest.approx(ref_scores, rel=1e-4)
+    assert loc_labels == ref_labels
+
+
+def test_localize_images_rejects_empty_loader(
+    extractor: PatchFeatureExtractor,
+) -> None:
+    """Vérifie qu'un DataLoader vide lève bien une ValueError."""
+    torch.manual_seed(0)
+    memory = torch.randn(10, 384)
+    device = torch.device("cpu")
+    empty_dataset = TensorDataset(
+        torch.empty(0, 3, 64, 64), torch.empty(0, dtype=torch.long)
+    )
+    empty_loader = DataLoader(empty_dataset, batch_size=2)
+
+    with pytest.raises(ValueError, match="vide"):
+        localize_images(extractor, memory, empty_loader, device, size=64)

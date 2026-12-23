@@ -10,6 +10,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 from torchvision.models import ResNet18_Weights, resnet18
 from torchvision.models.feature_extraction import create_feature_extractor
+from torchvision.transforms.v2.functional import gaussian_blur
 
 
 class PatchFeatureExtractor(nn.Module):
@@ -243,3 +244,96 @@ def score_images(
         labels.extend(batch_labels.tolist())
 
     return scores, labels
+
+
+def upsample_maps(
+    maps: torch.Tensor, *, size: int = 224, sigma: float = 4.0
+) -> torch.Tensor:
+    """Agrandit les cartes d'anomalie à la taille de l'image, puis les lisse.
+
+    L'agrandissement est bilinéaire : les cartes contiennent des distances
+    continues, et une interpolation entre deux cases voisines ne crée pas de
+    valeur fausse. Le flou gaussien efface ensuite les marches de la grille
+    des patchs. sigma = 4 est la valeur de l'article de PatchCore, fixée
+    d'avance plutôt que réglée sur le test.
+
+    Args:
+        maps: Cartes d'anomalie de forme ``(B, H, W)``, par exemple 28 × 28.
+        size: Côté des cartes carrées en sortie, en pixels.
+        sigma: Écart-type du flou gaussien, en pixels de la carte agrandie.
+            0 désactive le lissage.
+
+    Returns:
+        Cartes de forme ``(B, size, size)``.
+    """
+    maps = maps.unsqueeze(1)
+
+    maps = F.interpolate(maps, size=(size, size), mode="bilinear", align_corners=False)
+
+    if sigma > 0:
+        kernel_size = 2 * int(4 * sigma + 0.5) + 1
+        maps = gaussian_blur(
+            maps, kernel_size=[kernel_size, kernel_size], sigma=[sigma, sigma]
+        )
+
+    maps = maps.squeeze(1)
+
+    return maps
+
+
+@torch.no_grad()
+def localize_images(
+    extractor: PatchFeatureExtractor,
+    memory: torch.Tensor,
+    loader: DataLoader,
+    device: torch.device,
+    *,
+    size: int = 224,
+    sigma: float = 4.0,
+) -> tuple[torch.Tensor, list[float], list[int]]:
+    """Note chaque image et renvoie sa carte de chaleur à la taille de l'image.
+
+    Le score d'une image est le maximum de sa carte brute (28 × 28), avant
+    agrandissement : il est donc identique à celui de ``score_images``, et
+    l'AUROC image de la V3 retombe sur celui de la V2. Les cartes agrandies
+    sont ramenées sur le CPU à chaque batch, pour ne pas les accumuler sur
+    le GPU.
+
+    Args:
+        extractor: Extracteur déjà placé sur ``device``.
+        memory: Coreset de forme ``(M, 384)``, déjà placé sur ``device``.
+        loader: Images à localiser, sans mélange, pour garder l'ordre des chemins.
+        device: Appareil sur lequel envoyer les images.
+        size: Côté des cartes de chaleur en sortie, en pixels.
+        sigma: Écart-type du flou gaussien ; 0 le désactive.
+
+    Returns:
+        Les cartes de chaleur de forme ``(N, size, size)`` sur le CPU, puis
+        les scores et les étiquettes des images, dans l'ordre du loader.
+
+    Raises:
+        ValueError: Si le loader ne contient aucune image.
+    """
+    list_heatmaps: list[torch.Tensor] = []
+    list_scores: list[float] = []
+    list_labels: list[int] = []
+
+    for images, batch_labels in loader:
+        list_labels.extend(batch_labels.tolist())
+
+        images = images.to(device)
+
+        features = extractor(images)
+
+        maps = anomaly_maps(features, memory)
+
+        batch_scores = maps.amax(dim=(1, 2))
+        list_scores.extend(batch_scores.cpu().tolist())
+
+        heatmaps = upsample_maps(maps, size=size, sigma=sigma).cpu()
+        list_heatmaps.append(heatmaps)
+
+    if not list_heatmaps:
+        raise ValueError("Le loader est vide : aucune image à localiser.")
+
+    return torch.cat(list_heatmaps, dim=0), list_scores, list_labels

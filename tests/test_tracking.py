@@ -1,5 +1,6 @@
 """Tests de la traçabilité (tracking.py)."""
 
+import subprocess
 from pathlib import Path
 
 import mlflow
@@ -176,3 +177,30 @@ def test_log_model_weights(tmp_path: Path, mlflow_experiment: str) -> None:
     assert reloaded.state_dict().keys() == model.state_dict().keys()
     for key in model.state_dict():
         assert torch.equal(reloaded.state_dict()[key], model.state_dict()[key])
+
+
+def test_git_info_ignores_untracked_files(tmp_path: Path) -> None:
+    """Vérifie que dirty ignore les fichiers non suivis, pas les fichiers suivis.
+
+    Le dépôt git est temporaire : l'état du vrai dépôt n'influence pas le test.
+    """
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    git("config", "commit.gpgsign", "false")
+    (tmp_path / "code.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "code.py")
+    git("commit", "-m", "init")
+
+    # Le fichier non suivi ne compte pas...
+    (tmp_path / "figure.png").write_text("fake", encoding="utf-8")
+    assert git_info(tmp_path)["dirty"] is False
+
+    # ... mais un fichier suivi modifié compte : sans ce témoin, une fonction
+    # qui renverrait toujours False passerait aussi le test.
+    (tmp_path / "code.py").write_text("x = 2\n", encoding="utf-8")
+    assert git_info(tmp_path)["dirty"] is True
