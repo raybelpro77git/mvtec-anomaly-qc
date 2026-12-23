@@ -10,16 +10,21 @@ from scipy import ndimage
 from sklearn.metrics import roc_auc_score
 
 
-def _flatten_checked(
-    maps: torch.Tensor, masks: torch.Tensor
-) -> tuple[np.ndarray, np.ndarray]:
-    """Vérifie les formes et les deux classes, puis aplatit cartes et masques."""
-
+def _check_shapes(maps: torch.Tensor, masks: torch.Tensor) -> None:
+    """Lève une ValueError si les cartes et les masques n'ont pas la même forme."""
     if maps.shape != masks.shape:
         raise ValueError(
             f"Formes incompatibles : cartes {tuple(maps.shape)}, "
             f"masques {tuple(masks.shape)}."
         )
+
+
+def _flatten_checked(
+    maps: torch.Tensor, masks: torch.Tensor
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vérifie les formes et les deux classes, puis aplatit cartes et masques."""
+
+    _check_shapes(maps, masks)
 
     flat_maps = maps.flatten().cpu().numpy()
     flat_masks = masks.flatten().cpu().numpy()
@@ -214,3 +219,38 @@ def defect_hit_rate(
 
     hits = sum(flat_maps[region].max() >= threshold for region in regions)
     return hits / len(regions)
+
+
+def peak_distances(maps: torch.Tensor, masks: torch.Tensor) -> np.ndarray:
+    """Mesure, pour chaque image, la distance entre le pic de sa carte et le défaut.
+
+    Le pic est le pixel le plus chaud de la carte. Sa distance au pixel de
+    défaut le plus proche dit si la carte montre le bon endroit : 0 si le pic
+    est sur le défaut, quelques pixels s'il est juste à côté (la grille des
+    patchs a un pas de 8 pixels), des dizaines s'il est ailleurs.
+
+    Args:
+        maps: Cartes de chaleur de forme ``(N, H, W)``.
+        masks: Masques booléens de même forme, True sur les pixels de défaut.
+
+    Returns:
+        Un tableau de ``N`` distances en pixels, dans l'ordre des images ;
+        ``nan`` pour une image normale, qui n'a pas de défaut.
+
+    Raises:
+        ValueError: Si les formes diffèrent.
+    """
+
+    _check_shapes(maps, masks)
+
+    maps_np = maps.cpu().numpy()
+    masks_np = masks.cpu().numpy()
+    distances = np.full(len(maps_np), np.nan)
+
+    for i, (m, mask) in enumerate(zip(maps_np, masks_np, strict=True)):
+        if mask.any():
+            row, col = np.unravel_index(m.argmax(), m.shape)
+            dist = ndimage.distance_transform_edt(~mask)
+            distances[i] = dist[row, col]
+
+    return distances

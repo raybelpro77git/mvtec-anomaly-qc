@@ -8,6 +8,7 @@ from anomaly_qc.evaluation.localization import (
     aupro,
     defect_hit_rate,
     defect_regions,
+    peak_distances,
     pixel_auroc,
     pro_curve,
 )
@@ -242,3 +243,49 @@ def test_defect_hit_rate_rejects_invalid_max_fpr(
 
     with pytest.raises(ValueError, match="max_fpr"):
         defect_hit_rate(maps, masks, max_fpr=max_fpr)
+
+
+def test_peak_distances_zero_on_defect() -> None:
+    """Lorsque le pic coïncide avec le pixel de défaut, la distance vaut 0."""
+    masks = torch.zeros(1, 10, 10, dtype=torch.bool)
+    masks[0, 5, 5] = True
+    maps = torch.zeros(1, 10, 10)
+    maps[0, 5, 5] = 1.0
+
+    distances = peak_distances(maps, masks)
+
+    assert distances[0] == 0.0
+
+
+def test_peak_distances_measures_pixels() -> None:
+    """Un pic décalé de (3, 4) pixels du défaut donne une distance euclidienne de 5."""
+    masks = torch.zeros(1, 10, 10, dtype=torch.bool)
+    masks[0, 5, 5] = True
+    maps = torch.zeros(1, 10, 10)
+    maps[0, 8, 9] = 1.0  # 3 pixels plus bas, 4 pixels à droite
+
+    distances = peak_distances(maps, masks)
+
+    assert distances[0] == pytest.approx(5.0)
+
+
+def test_peak_distances_nan_for_normal_images() -> None:
+    """Une image normale reçoit nan tandis qu'une image défectueuse a une distance finie."""
+    masks = torch.zeros(2, 10, 10, dtype=torch.bool)
+    masks[0, 5, 5] = True  # première image avec défaut, seconde normale
+    maps = torch.zeros(2, 10, 10)
+    maps[0, 5, 5] = 1.0
+
+    distances = peak_distances(maps, masks)
+
+    assert not np.isnan(distances[0])
+    assert np.isnan(distances[1])
+
+
+def test_peak_distances_rejects_shape_mismatch() -> None:
+    """Vérifie qu'une ValueError est levée si les cartes et masques diffèrent en forme."""
+    maps = torch.zeros(1, 10, 10)
+    masks = torch.zeros(1, 8, 8, dtype=torch.bool)
+
+    with pytest.raises(ValueError, match="Formes"):
+        peak_distances(maps, masks)
