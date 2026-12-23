@@ -14,3 +14,5 @@ mlflow.db
 reports/*.csv
 # Exception : les résultats du bootstrap sont commités, car le README les cite.
 !reports/bootstrap_*.csv
+# Exception : les résultats du seuil au coût sont commités, car le README les cite.
+!reports/threshold_*.csv
