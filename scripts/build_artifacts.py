@@ -121,7 +121,7 @@ def main() -> None:
             ratio=args.coreset_ratio,
         )
 
-        _, loader = make_eval_loader(
+        samples, loader = make_eval_loader(
             args.root,
             prod_path,
             ["val_normal", "val_defect"],
@@ -162,6 +162,15 @@ def main() -> None:
         n_val_normal = int(np.sum(normal_mask))
         n_val_defect = int(np.sum(~normal_mask))
 
+        # Le FPR global mélange deux sources : les pièces de train/good, proches
+        # de la banque, ont des scores bas et tirent le FPR vers le bas. Les
+        # pièces de test/good sont prises dans les mêmes conditions que les
+        # défauts : leur FPR est le plus proche de la production.
+        from_test_good = np.array(["/test/good/" in path for path, _ in samples])
+        test_good_scores = scores_arr[normal_mask & from_test_good]
+        n_val_test_good = len(test_good_scores)
+        val_fpr_test_good = float(np.mean(test_good_scores >= threshold))
+
         config = {
             # Modèle
             "category": category,
@@ -185,6 +194,8 @@ def main() -> None:
             "val_fpr": float(val_fpr),
             "n_val_normal": n_val_normal,
             "n_val_defect": n_val_defect,
+            "val_fpr_test_good": val_fpr_test_good,
+            "n_val_test_good": n_val_test_good,
             # Affichage
             "heatmap_vmin": heatmap_vmin,
             "heatmap_vmax": heatmap_vmax,
@@ -198,10 +209,11 @@ def main() -> None:
         cat_out_dir = args.out_dir / category
         save_category_artifacts(cat_out_dir, memory, config)
 
-        memory_mb = (cat_out_dir / "memory.pt").stat().st_size / (1024 * 1024)
+        memory_mb = (cat_out_dir / "memory.pt").stat().st_size / 1_000_000
         summaries.append(
             f"{category:<12} | seuil={threshold:.4f} | "
             f"val_FNR={val_fnr:.3f} | val_FPR={val_fpr:.3f} | "
+            f"val_FPR_test_good={val_fpr_test_good:.3f} (n={n_val_test_good}) | "
             f"memory.pt={memory_mb:.2f} Mo"
         )
 
