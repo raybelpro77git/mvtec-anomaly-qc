@@ -32,6 +32,10 @@ class Prediction:
         is_defective: Indique si la pièce est jugée défectueuse (score >= threshold,
             même règle qu'en V3).
         heatmap: Carte de chaleur agrandie et lissée, de taille 224 × 224.
+        heatmap_vmin: Borne basse de l'échelle de couleur de la catégorie, lue
+            dans config.json (médiane des pixels normaux de validation).
+        heatmap_vmax: Borne haute de cette échelle (maximum observé en
+            validation). Les deux servent uniquement à l'affichage.
     """
 
     category: str
@@ -39,6 +43,8 @@ class Prediction:
     threshold: float
     is_defective: bool
     heatmap: np.ndarray
+    heatmap_vmin: float
+    heatmap_vmax: float
 
 
 class AnomalyDetector:
@@ -119,7 +125,8 @@ class AnomalyDetector:
             category: Catégorie de la pièce, parmi celles chargées.
 
         Returns:
-            La prédiction : score, seuil, décision et carte 224 × 224 en lecture seule.
+            La prédiction : score, seuil, décision, carte 224 × 224
+            en lecture seule et échelle de couleur de la catégorie.
 
         Raises:
             ValueError: Si la catégorie n'a pas été chargée.
@@ -158,4 +165,6 @@ class AnomalyDetector:
             threshold=threshold,
             is_defective=score >= threshold,
             heatmap=heatmap,
+            heatmap_vmin=config["heatmap_vmin"],
+            heatmap_vmax=config["heatmap_vmax"],
         )

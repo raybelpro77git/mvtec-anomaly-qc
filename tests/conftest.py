@@ -77,6 +77,8 @@ def detector_and_image(tmp_path: Path) -> tuple[AnomalyDetector, Image.Image]:
         "image_size": 224,
         "heatmap_sigma": 4.0,
         "threshold": 0.5,
+        "heatmap_vmin": 0.0,
+        "heatmap_vmax": 1.0,
     }
     # Sous-dossier dédié : fake_mvtec crée aussi tmp_path / "toy", les deux
     # fixtures ne doivent pas écrire dans le même dossier.

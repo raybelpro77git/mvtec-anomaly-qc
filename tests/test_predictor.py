@@ -118,3 +118,20 @@ def test_categories_lists_loaded_categories(
     detector, _ = detector_and_image
 
     assert detector.categories == ["toy"]
+
+
+def test_predict_returns_display_scale(
+    detector_and_image: tuple[AnomalyDetector, Image.Image],
+) -> None:
+    """Vérifie que l'échelle de couleur de config.json est transmise sans inversion.
+
+    Args:
+        detector_and_image: Fixture fournissant le détecteur chargé et l'image
+            de test (avec heatmap_vmin=0.0 et heatmap_vmax=1.0).
+    """
+    detector, image = detector_and_image
+
+    prediction = detector.predict(image, "toy")
+
+    assert prediction.heatmap_vmin == 0.0
+    assert prediction.heatmap_vmax == 1.0
