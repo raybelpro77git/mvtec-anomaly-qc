@@ -97,6 +97,16 @@ class AnomalyDetector:
             for category, (_, config) in self._models.items()
         }
 
+    @property
+    def categories(self) -> list[str]:
+        """Liste triée des catégories chargées par le détecteur.
+
+        Returns:
+            Les noms des catégories chargées, triés par ordre alphabétique.
+            C'est une copie : la modifier ne change pas le détecteur.
+        """
+        return sorted(self._models)
+
     @torch.no_grad()
     def predict(self, image: Image.Image, category: str) -> Prediction:
         """Évalue une image et renvoie son score, la décision et la carte de chaleur.
@@ -115,7 +125,7 @@ class AnomalyDetector:
             ValueError: Si la catégorie n'a pas été chargée.
         """
         if category not in self._models:
-            available = ", ".join(sorted(self._models))
+            available = ", ".join(self.categories)
             raise ValueError(
                 f"Catégorie inconnue '{category}'. Catégories chargées : {available}"
             )

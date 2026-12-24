@@ -149,3 +149,16 @@ def test_non_rgb_images_are_converted(
     gray_prediction = detector.predict(gray, "toy")
     expected_prediction = detector.predict(gray.convert("RGB"), "toy")
     assert gray_prediction.score == pytest.approx(expected_prediction.score)
+
+
+def test_categories_lists_loaded_categories(
+    detector_and_image: tuple[AnomalyDetector, Image.Image],
+) -> None:
+    """Vérifie que la propriété categories expose les catégories chargées.
+
+    Args:
+        detector_and_image: Détecteur et image fournis par la fixture.
+    """
+    detector, _ = detector_and_image
+
+    assert detector.categories == ["toy"]
