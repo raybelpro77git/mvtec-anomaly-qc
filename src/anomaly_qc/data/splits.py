@@ -6,8 +6,8 @@ de l'entraînement et de la validation (build_fold). Les folds sont écrits en
 JSON dans splits/<catégorie>/fold_<type>.json et versionnés dans git, pour que
 V1, V2 et V3 soient toujours évaluées sur exactement les mêmes images.
 
-build_production_split regroupe les mêmes rôles en un découpage unique pour le déploiement,
-sans type tenu à l'écart.
+build_production_split regroupe les mêmes rôles en un découpage unique pour
+le déploiement, sans type tenu à l'écart (splits/<catégorie>/production.json).
 """
 
 import json
@@ -285,12 +285,12 @@ def build_production_split(roles: dict) -> dict[str, list[str]]:
     """Regroupe les rôles d'une catégorie en un découpage de production.
 
     En production, aucun type de défaut n'est tenu à l'écart. La banque
-    prend le plus de pièces sans défaut possible : tout train/good et 60 %
-    de test/good (train_normal + val_normal des rôles). Le seuil est
-    déterminé sur des images que la banque n'a jamais vues : les 40 %
-    restants de test/good et toutes les images de tous les défauts. Une
-    pièce de la banque aurait un score proche de 0 et tirerait le seuil
-    vers le bas.
+    prend 80 % de train/good et 60 % de test/good. Le seuil est déterminé
+    sur des images que la banque n'a jamais vues : 20 % de train/good, les
+    40 % restants de test/good et toutes les images de tous les défauts. Une
+    pièce de la banque aurait un score proche de 0 et tirerait le seuil vers
+    le bas ; trop peu de pièces sans défaut en validation rendraient chaque
+    fausse alarme trop coûteuse (voir le commentaire plus bas).
 
     Les clés reprennent celles des folds (train_normal, val_normal,
     val_defect), pour réutiliser build_category_memory et score_validation
@@ -312,7 +312,9 @@ def build_production_split(roles: dict) -> dict[str, list[str]]:
     # plus loin avec un message moins clair.
     if not roles["defects"]:
         raise ValueError("Aucun type de défaut : impossible de déterminer un seuil.")
-    # Tous les types et toutes leurs parties : aucun défaut n'est tenu à l'écart en production.
+
+    # Tous les types et toutes leurs parties : aucun défaut n'est tenu à
+    # l'écart en production.
     all_defects = [
         path
         for splits in roles["defects"].values()
@@ -320,9 +322,17 @@ def build_production_split(roles: dict) -> dict[str, list[str]]:
         for path in paths
     ]
 
+    # val_normal des rôles mélange 20 % de train/good et 20 % de test/good.
+    # La part de train/good reste en validation : avec les 40 % de test/good
+    # seuls, la validation n'aurait que 11 à 16 pièces sans défaut, et une
+    # seule fausse alarme y pèserait autant qu'une quinzaine de défauts
+    # manqués (mesuré le 24/12/2026 sur screw : FNR 17,6 %, FPR 0).
+    val_from_train = [p for p in roles["val_normal"] if "/train/good/" in p]
+    val_from_test = [p for p in roles["val_normal"] if "/test/good/" in p]
+
     return {
-        "train_normal": sorted(roles["train_normal"] + roles["val_normal"]),
-        "val_normal": sorted(roles["test_good"]),
+        "train_normal": sorted(roles["train_normal"] + val_from_test),
+        "val_normal": sorted(val_from_train + roles["test_good"]),
         "val_defect": sorted(all_defects),
     }
 
@@ -331,9 +341,11 @@ def write_production_split(root: Path, category: str, out_dir: Path, seed: int) 
     """Écrit le découpage de production d'une catégorie et renvoie son chemin.
 
     La graine doit être celle des folds : assign_roles attribue alors les
-    mêmes rôles, et la banque de production contient exactement les images
-    train_normal et val_normal des folds. La performance mesurée par la V3
-    reste ainsi valable pour le modèle déployé.
+    mêmes rôles. La banque de production contient les images train_normal
+    des folds et la part de test/good de leur val_normal ; la validation du
+    seuil contient la part de train/good de leur val_normal et leurs pièces
+    sans défaut de test. La performance mesurée par la V3 reste ainsi
+    valable pour le modèle déployé.
 
     Args:
         root: Racine du dataset MVTec AD.

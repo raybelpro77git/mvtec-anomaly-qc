@@ -2,8 +2,9 @@
 
 Deux familles de tests :
 - les tests du code (split_files, assign_roles, build_fold,
-  build_production_split), sur des données synthétiques. Ceux d'assign_roles vérifient aussi le découpage par source :
-  test/good est réparti entre entraînement, validation et test, et train/good
+  build_production_split), sur des données synthétiques. Ceux d'assign_roles
+  vérifient aussi le découpage par source : test/good est réparti entre
+  entraînement, validation et test, et train/good
   ne va jamais au test, pour éviter le raccourci "dossier test/ = défaut" ;
 - les tests des fichiers de splits/ réellement commités, qui tournent aussi
   dans la CI puisque les JSON sont versionnés (les images, elles, ne le sont pas).
@@ -309,7 +310,7 @@ def test_build_production_split_is_a_partition(fake_mvtec_multi: Path) -> None:
 
 
 def test_build_production_split_bank_has_no_defect(fake_mvtec_multi: Path) -> None:
-    """La banque ne contient que des images saines, et la validation tout le reste.
+    """La banque ne contient que des images saines, et val_normal les deux sources.
 
     Args:
         fake_mvtec_multi: Racine du mini dataset à trois types de défauts.
@@ -318,7 +319,14 @@ def test_build_production_split_bank_has_no_defect(fake_mvtec_multi: Path) -> No
     split = build_production_split(roles)
 
     assert all("/good/" in path for path in split["train_normal"])
-    assert all("/test/good/" in path for path in split["val_normal"])
+    assert all("/good/" in path for path in split["val_normal"])
+    assert any("/train/good/" in path for path in split["val_normal"])
+    assert any("/test/good/" in path for path in split["val_normal"])
+
+    # Effectifs exacts de la fixture :
+    # banque = 8 + 1 + 1 = 10 images, val_normal = 2 + 2 = 4 images
+    assert len(split["train_normal"]) == 10
+    assert len(split["val_normal"]) == 4
     assert len(split["val_defect"]) == 15
 
 
@@ -360,12 +368,12 @@ def test_committed_production_split_is_consistent(split_path: Path) -> None:
     assert data["split"] == "production"
     assert data["category"] == split_path.parent.name
 
-    # 2. Séparation saine / test/good
+    # 2. Séparation saine / val_normal (qui contient maintenant aussi train/good)
     train_normal = data["train_normal"]
     val_normal = data["val_normal"]
     val_defect = data["val_defect"]
     assert all("/good/" in path for path in train_normal)
-    assert all("/test/good/" in path for path in val_normal)
+    assert all("/good/" in path for path in val_normal)
 
     # 3. Les trois listes sont disjointes
     train_normal_set = set(train_normal)
@@ -386,8 +394,14 @@ def test_committed_production_split_is_consistent(split_path: Path) -> None:
     with open(fold_path, encoding="utf-8") as f:
         fold = json.load(f)
 
-    assert train_normal_set == set(fold["train_normal"] + fold["val_normal"])
-    assert val_normal_set == {path for path in fold["test_seen"] if "/good/" in path}
+    # La validation du fold mélange les deux sources : sa part de test/good
+    # rejoint la banque, sa part de train/good reste pour le seuil.
+    fold_val_from_test = {p for p in fold["val_normal"] if "/test/good/" in p}
+    fold_val_from_train = {p for p in fold["val_normal"] if "/train/good/" in p}
+    fold_test_good = {p for p in fold["test_seen"] if "/good/" in p}
+
+    assert train_normal_set == set(fold["train_normal"]) | fold_val_from_test
+    assert val_normal_set == fold_val_from_train | fold_test_good
     expected_defects = {
         path
         for path in (
