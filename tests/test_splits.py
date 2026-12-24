@@ -1,7 +1,7 @@
 """Tests du découpage MVTec AD : partition, reproductibilité et absence de fuite.
 
 Deux familles de tests :
-- les tests du code (split_files, assign_roles, build_fold), sur des données
+- les tests du code (split_files, assign_roles, build_fold, build_production_split), sur des données
   synthétiques. Ceux d'assign_roles vérifient aussi le découpage par source :
   test/good est réparti entre entraînement, validation et test, et train/good
   ne va jamais au test, pour éviter le raccourci "dossier test/ = défaut" ;
@@ -15,12 +15,18 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from anomaly_qc.data.splits import assign_roles, build_fold, split_files
+from anomaly_qc.data.splits import (
+    assign_roles,
+    build_fold,
+    build_production_split,
+    split_files,
+)
 
 # Chemin calculé depuis ce fichier, et non depuis le dossier courant : les
 # tests trouvent splits/ quel que soit l'endroit d'où pytest est lancé.
 SPLITS_DIR = Path(__file__).resolve().parent.parent / "splits"
-SPLIT_FILES = sorted(SPLITS_DIR.glob("*/*.json"))
+# Les fichiers de production (production.json) ont leurs propres tests.
+SPLIT_FILES = sorted(SPLITS_DIR.glob("*/fold_*.json"))
 
 
 @pytest.fixture
@@ -260,3 +266,68 @@ def test_assign_roles_splits_good_by_source(fake_mvtec_multi: Path) -> None:
         f"toy/test/good/{i:03d}.png" for i in range(4)
     }
     assert set(all_normals) == expected
+
+
+def test_build_production_split_is_a_partition(fake_mvtec_multi: Path) -> None:
+    """Les trois ensembles sont disjoints et couvrent toutes les images des rôles.
+
+    Args:
+        fake_mvtec_multi: Racine du mini dataset à trois types de défauts.
+    """
+    roles = assign_roles(fake_mvtec_multi, "toy", seed=42)
+    split = build_production_split(roles)
+
+    train_normal = set(split["train_normal"])
+    val_normal = set(split["val_normal"])
+    val_defect = set(split["val_defect"])
+
+    # Disjoints deux à deux : aucun doublon entre la banque et la validation
+    assert not (train_normal & val_normal)
+    assert not (train_normal & val_defect)
+    assert not (val_normal & val_defect)
+
+    # Union égale à toutes les images des rôles : aucune perte
+    all_defects = {
+        path
+        for splits in roles["defects"].values()
+        for paths in splits.values()
+        for path in paths
+    }
+    expected = (
+        set(roles["train_normal"])
+        | set(roles["val_normal"])
+        | set(roles["test_good"])
+        | all_defects
+    )
+    assert (train_normal | val_normal | val_defect) == expected
+
+    # Les set effacent les doublons internes : on vérifie aussi les tailles.
+    n_listed = sum(len(paths) for paths in split.values())
+    assert n_listed == len(expected)
+
+
+def test_build_production_split_bank_has_no_defect(fake_mvtec_multi: Path) -> None:
+    """La banque ne contient que des images saines, et la validation tout le reste.
+
+    Args:
+        fake_mvtec_multi: Racine du mini dataset à trois types de défauts.
+    """
+    roles = assign_roles(fake_mvtec_multi, "toy", seed=42)
+    split = build_production_split(roles)
+
+    assert all("/good/" in path for path in split["train_normal"])
+    assert all("/test/good/" in path for path in split["val_normal"])
+    assert len(split["val_defect"]) == 15
+
+
+def test_build_production_split_without_defects_raises(fake_mvtec_multi: Path) -> None:
+    """Des rôles sans aucun type de défaut lèvent une ValueError.
+
+    Args:
+        fake_mvtec_multi: Racine du mini dataset à trois types de défauts.
+    """
+    roles = assign_roles(fake_mvtec_multi, "toy", seed=42)
+    roles["defects"] = {}
+
+    with pytest.raises(ValueError, match="Aucun type de défaut"):
+        build_production_split(roles)

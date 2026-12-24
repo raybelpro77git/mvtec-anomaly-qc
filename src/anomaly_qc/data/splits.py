@@ -5,6 +5,9 @@ Pour chaque catégorie, chaque image reçoit un rôle fixe une seule fois
 de l'entraînement et de la validation (build_fold). Les folds sont écrits en
 JSON dans splits/<catégorie>/fold_<type>.json et versionnés dans git, pour que
 V1, V2 et V3 soient toujours évaluées sur exactement les mêmes images.
+
+build_production_split regroupe les mêmes rôles en un découpage unique pour le déploiement,
+sans type tenu à l'écart.
 """
 
 import json
@@ -264,3 +267,49 @@ def write_category_splits(
         written_paths.append(path)
 
     return written_paths
+
+
+def build_production_split(roles: dict) -> dict[str, list[str]]:
+    """Regroupe les rôles d'une catégorie en un découpage de production.
+
+    En production, aucun type de défaut n'est tenu à l'écart. La banque
+    prend le plus de pièces sans défaut possible : tout train/good et 60 %
+    de test/good (train_normal + val_normal des rôles). Le seuil est
+    déterminé sur des images que la banque n'a jamais vues : les 40 %
+    restants de test/good et toutes les images de tous les défauts. Une
+    pièce de la banque aurait un score proche de 0 et tirerait le seuil
+    vers le bas.
+
+    Les clés reprennent celles des folds (train_normal, val_normal,
+    val_defect), pour réutiliser build_category_memory et score_validation
+    sans les modifier. Il n'y a plus de test indépendant : les taux mesurés
+    sur val_normal et val_defect sont optimistes, la performance attendue
+    reste celle mesurée sur les folds de la V3.
+
+    Args:
+        roles: Les rôles renvoyés par assign_roles.
+
+    Returns:
+        Un dictionnaire avec les clés "train_normal", "val_normal" et
+        "val_defect", chacune associée à une liste triée de chemins.
+
+    Raises:
+        ValueError: Si la catégorie n'a aucun type de défaut.
+    """
+    # Sans défaut, le seuil n'aurait rien à séparer : error_rates planterait
+    # plus loin avec un message moins clair.
+    if not roles["defects"]:
+        raise ValueError("Aucun type de défaut : impossible de déterminer un seuil.")
+    # Tous les types et toutes leurs parties : aucun défaut n'est tenu à l'écart en production.
+    all_defects = [
+        path
+        for splits in roles["defects"].values()
+        for paths in splits.values()
+        for path in paths
+    ]
+
+    return {
+        "train_normal": sorted(roles["train_normal"] + roles["val_normal"]),
+        "val_normal": sorted(roles["test_good"]),
+        "val_defect": sorted(all_defects),
+    }
