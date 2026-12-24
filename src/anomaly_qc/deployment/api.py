@@ -4,12 +4,16 @@ Ce module définit les schémas de réponse et la fabrique d'application FastAPI
 permettant d'interroger le service de contrôle qualité via HTTP.
 """
 
-from typing import Literal
+import base64
+import io
+from typing import Annotated, Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Form, UploadFile
+from PIL import Image
 from pydantic import BaseModel
 
 from anomaly_qc.deployment.predictor import AnomalyDetector
+from anomaly_qc.deployment.rendering import heatmap_to_png
 
 
 class HealthResponse(BaseModel):
@@ -25,6 +29,25 @@ class HealthResponse(BaseModel):
     categories: list[str]
 
 
+class PredictionResponse(BaseModel):
+    """Réponse JSON de la route de prédiction d'anomalie.
+
+    Attributes:
+        category: Nom de la catégorie évaluée.
+        score: Score d'anomalie global de l'image.
+        threshold: Seuil de décision de la catégorie.
+        is_defective: Indique si la pièce est jugée défectueuse.
+        heatmap_png: Carte de chaleur colorée au format PNG, encodée en base64
+            (chaîne ASCII) pour être transportée en JSON et affichée directement.
+    """
+
+    category: str
+    score: float
+    threshold: float
+    is_defective: bool
+    heatmap_png: str
+
+
 def create_app(detector: AnomalyDetector) -> FastAPI:
     """Construit et configure l'application FastAPI branchée sur un détecteur.
 
@@ -33,7 +56,8 @@ def create_app(detector: AnomalyDetector) -> FastAPI:
             pour l'inférence.
 
     Returns:
-        L'application FastAPI configurée avec la route ``GET /health``.
+        L'application FastAPI configurée avec les routes ``GET /health`` et
+        ``POST /predict``.
     """
     app = FastAPI(title="Contrôle qualité par détection d'anomalies", version="0.1.0")
 
@@ -41,5 +65,32 @@ def create_app(detector: AnomalyDetector) -> FastAPI:
     def health() -> HealthResponse:
         """Indique si l'API est prête et liste les catégories chargées."""
         return HealthResponse(status="ok", categories=detector.categories)
+
+    @app.post("/predict", response_model=PredictionResponse)
+    def predict(
+        file: UploadFile,
+        category: Annotated[str, Form()],
+    ) -> PredictionResponse:
+        """Évalue une image envoyée par formulaire et renvoie le résultat en JSON.
+
+        Args:
+            file: Fichier image envoyé dans le formulaire.
+            category: Nom de la catégorie de la pièce, passé en champ de formulaire.
+
+        Returns:
+            La prédiction complète avec la carte de chaleur PNG encodée en base64.
+        """
+        image = Image.open(io.BytesIO(file.file.read()))
+        prediction = detector.predict(image, category)
+        png = heatmap_to_png(
+            prediction.heatmap, prediction.heatmap_vmin, prediction.heatmap_vmax
+        )
+        return PredictionResponse(
+            category=prediction.category,
+            score=prediction.score,
+            threshold=prediction.threshold,
+            is_defective=prediction.is_defective,
+            heatmap_png=base64.b64encode(png).decode("ascii"),
+        )
 
     return app
