@@ -8,7 +8,7 @@ import base64
 import io
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, Form, UploadFile
+from fastapi import FastAPI, Form, HTTPException, UploadFile
 from PIL import Image
 from pydantic import BaseModel
 
@@ -79,8 +79,32 @@ def create_app(detector: AnomalyDetector) -> FastAPI:
 
         Returns:
             La prédiction complète avec la carte de chaleur PNG encodée en base64.
+
+        Raises:
+            HTTPException: 422 si la catégorie n'est pas chargée (le message
+                liste les catégories disponibles) ; 400 si le fichier n'est
+                pas une image lisible.
         """
-        image = Image.open(io.BytesIO(file.file.read()))
+        # Vérifiée à part, et avant de lire l'image : un except ValueError autour
+        # de predict transformerait aussi un vrai bug interne en erreur client.
+        if category not in detector.categories:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Catégorie inconnue '{category}'. Catégories chargées : "
+                f"{', '.join(detector.categories)}",
+            )
+
+        # Image.open ne lit que l'en-tête : load() force le décodage complet ici,
+        # pour qu'une image abîmée donne un 400 et pas un 500 dans predict.
+        try:
+            image = Image.open(io.BytesIO(file.file.read()))
+            image.load()
+        except OSError as error:
+            raise HTTPException(
+                status_code=400,
+                detail="Le fichier envoyé n'est pas une image lisible.",
+            ) from error
+
         prediction = detector.predict(image, category)
         png = heatmap_to_png(
             prediction.heatmap, prediction.heatmap_vmin, prediction.heatmap_vmax

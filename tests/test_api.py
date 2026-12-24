@@ -25,6 +25,20 @@ def client(detector_and_image: tuple[AnomalyDetector, Image.Image]) -> TestClien
     return TestClient(create_app(detector))
 
 
+def _png_bytes(image: Image.Image) -> bytes:
+    """Encode une image PIL en octets PNG, comme un fichier envoyé par un client.
+
+    Args:
+        image: Image PIL à encoder.
+
+    Returns:
+        Les octets (bytes) de l'image au format PNG.
+    """
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 def test_health_lists_loaded_categories(client: TestClient) -> None:
     """Vérifie que GET /health renvoie un code 200 et le JSON exact attendu.
 
@@ -57,12 +71,10 @@ def test_predict_returns_scores_and_heatmap_png(
             ayant servi à construire sa banque.
     """
     _, image = detector_and_image
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
 
     response = client.post(
         "/predict",
-        files={"file": ("piece.png", buffer.getvalue(), "image/png")},
+        files={"file": ("piece.png", _png_bytes(image), "image/png")},
         data={"category": "toy"},
     )
 
@@ -84,3 +96,74 @@ def test_predict_returns_scores_and_heatmap_png(
     heatmap_image = Image.open(io.BytesIO(base64.b64decode(body["heatmap_png"])))
     assert heatmap_image.format == "PNG"
     assert heatmap_image.size == (224, 224)
+
+
+def test_predict_unknown_category_returns_422(
+    client: TestClient,
+    detector_and_image: tuple[AnomalyDetector, Image.Image],
+) -> None:
+    """Vérifie qu'une catégorie non chargée renvoie 422 avec un message clair.
+
+    L'adresse /predict existe ; c'est la valeur d'un champ du formulaire qui est
+    invalide, comme pour un champ manquant, d'où 422 et pas 404.
+
+    Args:
+        client: Client HTTP de test FastAPI branché sur le détecteur de la fixture.
+        detector_and_image: Fixture fournissant le détecteur et l'image de test.
+    """
+    _, image = detector_and_image
+
+    response = client.post(
+        "/predict",
+        files={"file": ("piece.png", _png_bytes(image), "image/png")},
+        data={"category": "carpet"},
+    )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "carpet" in detail
+    assert "toy" in detail
+
+
+def test_predict_non_image_returns_400(client: TestClient) -> None:
+    """Vérifie qu'un fichier qui n'est pas une image renvoie une erreur 400.
+
+    Args:
+        client: Client HTTP de test FastAPI branché sur le détecteur de la fixture.
+    """
+    response = client.post(
+        "/predict",
+        files={"file": ("notes.txt", b"pas une image", "text/plain")},
+        data={"category": "toy"},
+    )
+
+    assert response.status_code == 400
+    assert "image" in response.json()["detail"]
+
+
+def test_predict_truncated_image_returns_400(
+    client: TestClient,
+    detector_and_image: tuple[AnomalyDetector, Image.Image],
+) -> None:
+    """Vérifie qu'une image PNG tronquée renvoie une erreur 400.
+
+    Ce test prouve l'utilité de ``image.load()`` : ``Image.open`` ne lit que
+    l'en-tête du fichier et réussit sur un PNG coupé en deux. C'est le décodage
+    complet forcé par ``load()`` qui détecte l'erreur ici et évite un 500 plus
+    tard dans ``predict``.
+
+    Args:
+        client: Client HTTP de test FastAPI branché sur le détecteur de la fixture.
+        detector_and_image: Fixture fournissant le détecteur et l'image de test.
+    """
+    _, image = detector_and_image
+    png = _png_bytes(image)
+    truncated = png[: len(png) // 2]
+
+    response = client.post(
+        "/predict",
+        files={"file": ("piece.png", truncated, "image/png")},
+        data={"category": "toy"},
+    )
+
+    assert response.status_code == 400
