@@ -17,6 +17,21 @@ from pathlib import Path
 from anomaly_qc.data.inventory import list_images
 
 
+def _write_json(path: Path, content: dict) -> None:
+    """Écrit un dictionnaire en JSON, avec un formatage stable pour git.
+
+    Args:
+        path: Chemin du fichier à écrire (écrasé s'il existe).
+        content: Le dictionnaire à écrire.
+    """
+    with open(path, "w", encoding="utf-8") as f:
+        # indent=2 : une image par ligne, pour des diffs git précis.
+        json.dump(content, f, indent=2, ensure_ascii=False)
+        # Saut de ligne final : convention POSIX, sans lequel git affiche
+        # « No newline at end of file ».
+        f.write("\n")
+
+
 def split_files(
     files: list[str], val_frac: float, test_frac: float, seed: int
 ) -> tuple[list[str], list[str], list[str]]:
@@ -260,10 +275,7 @@ def write_category_splits(
             **fold,
         }
         path = category_out_dir / f"fold_{held_out}.json"
-        with open(path, "w", encoding="utf-8") as f:
-            # indent=2 : une image par ligne, pour des diffs git précis.
-            json.dump(content, f, indent=2, ensure_ascii=False)
-            f.write("\n")
+        _write_json(path, content)
         written_paths.append(path)
 
     return written_paths
@@ -313,3 +325,44 @@ def build_production_split(roles: dict) -> dict[str, list[str]]:
         "val_normal": sorted(roles["test_good"]),
         "val_defect": sorted(all_defects),
     }
+
+
+def write_production_split(root: Path, category: str, out_dir: Path, seed: int) -> Path:
+    """Écrit le découpage de production d'une catégorie et renvoie son chemin.
+
+    La graine doit être celle des folds : assign_roles attribue alors les
+    mêmes rôles, et la banque de production contient exactement les images
+    train_normal et val_normal des folds. La performance mesurée par la V3
+    reste ainsi valable pour le modèle déployé.
+
+    Args:
+        root: Racine du dataset MVTec AD.
+        category: Nom de la catégorie, par exemple "carpet".
+        out_dir: Dossier de sortie ; le fichier va dans
+            out_dir/<catégorie>/production.json.
+        seed: Graine du tirage aléatoire, enregistrée dans le fichier.
+
+    Returns:
+        Le chemin du fichier écrit.
+
+    Raises:
+        ValueError: Si la catégorie n'existe pas ou n'a aucun défaut
+            (propagée depuis assign_roles et build_production_split).
+    """
+    roles = assign_roles(root, category, seed)
+    split = build_production_split(roles)
+
+    category_out_dir = out_dir / category
+    category_out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Les métadonnées en tête permettent de reconnaître le fichier à sa lecture.
+    content = {
+        "category": category,
+        "seed": seed,
+        "split": "production",
+        **split,
+    }
+    path = category_out_dir / "production.json"
+    _write_json(path, content)
+
+    return path

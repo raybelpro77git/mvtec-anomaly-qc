@@ -1,8 +1,8 @@
 """Tests du découpage MVTec AD : partition, reproductibilité et absence de fuite.
 
 Deux familles de tests :
-- les tests du code (split_files, assign_roles, build_fold, build_production_split), sur des données
-  synthétiques. Ceux d'assign_roles vérifient aussi le découpage par source :
+- les tests du code (split_files, assign_roles, build_fold,
+  build_production_split), sur des données synthétiques. Ceux d'assign_roles vérifient aussi le découpage par source :
   test/good est réparti entre entraînement, validation et test, et train/good
   ne va jamais au test, pour éviter le raccourci "dossier test/ = défaut" ;
 - les tests des fichiers de splits/ réellement commités, qui tournent aussi
@@ -25,8 +25,10 @@ from anomaly_qc.data.splits import (
 # Chemin calculé depuis ce fichier, et non depuis le dossier courant : les
 # tests trouvent splits/ quel que soit l'endroit d'où pytest est lancé.
 SPLITS_DIR = Path(__file__).resolve().parent.parent / "splits"
-# Les fichiers de production (production.json) ont leurs propres tests.
+# Folds et fichiers de production sont testés séparément : seuls les folds
+# ont un type tenu à l'écart (held_out).
 SPLIT_FILES = sorted(SPLITS_DIR.glob("*/fold_*.json"))
+PRODUCTION_FILES = sorted(SPLITS_DIR.glob("*/production.json"))
 
 
 @pytest.fixture
@@ -331,3 +333,69 @@ def test_build_production_split_without_defects_raises(fake_mvtec_multi: Path) -
 
     with pytest.raises(ValueError, match="Aucun type de défaut"):
         build_production_split(roles)
+
+
+def test_all_production_splits_are_committed() -> None:
+    """Les 3 fichiers de production (carpet, hazelnut, screw) sont dans splits/."""
+    # Garde-fou du test suivant : sans fichier, le test paramétré ne
+    # tournerait sur aucun cas et passerait sans rien vérifier.
+    assert len(PRODUCTION_FILES) == 3
+
+
+@pytest.mark.parametrize("split_path", PRODUCTION_FILES, ids=lambda p: p.parent.name)
+def test_committed_production_split_is_consistent(split_path: Path) -> None:
+    """Chaque production.json commité est valide et cohérent avec les folds.
+
+    La comparaison aux folds garantit que le modèle déployé utilise le même
+    découpage que celui évalué par la V3 : une régénération avec une autre
+    graine, ou une modification à la main, ferait échouer ce test.
+
+    Args:
+        split_path: Chemin d'un fichier production.json dans splits/.
+    """
+    with open(split_path, encoding="utf-8") as f:
+        data = json.load(f)
+
+    # 1. Métadonnées
+    assert data["split"] == "production"
+    assert data["category"] == split_path.parent.name
+
+    # 2. Séparation saine / test/good
+    train_normal = data["train_normal"]
+    val_normal = data["val_normal"]
+    val_defect = data["val_defect"]
+    assert all("/good/" in path for path in train_normal)
+    assert all("/test/good/" in path for path in val_normal)
+
+    # 3. Les trois listes sont disjointes
+    train_normal_set = set(train_normal)
+    val_normal_set = set(val_normal)
+    val_defect_set = set(val_defect)
+    assert not (train_normal_set & val_normal_set)
+    assert not (train_normal_set & val_defect_set)
+    assert not (val_normal_set & val_defect_set)
+
+    # Les set effacent les doublons : chaque liste doit déjà être sans doublon.
+    assert len(train_normal) == len(train_normal_set)
+    assert len(val_normal) == len(val_normal_set)
+    assert len(val_defect) == len(val_defect_set)
+
+    # 4. Cohérence avec le premier fold de la même catégorie : tous les folds
+    # partagent les mêmes rôles, un seul suffit.
+    fold_path = min(split_path.parent.glob("fold_*.json"))
+    with open(fold_path, encoding="utf-8") as f:
+        fold = json.load(f)
+
+    assert train_normal_set == set(fold["train_normal"] + fold["val_normal"])
+    assert val_normal_set == {path for path in fold["test_seen"] if "/good/" in path}
+    expected_defects = {
+        path
+        for path in (
+            fold["train_defect"]
+            + fold["val_defect"]
+            + fold["test_seen"]
+            + fold["test_unseen"]
+        )
+        if "/good/" not in path
+    }
+    assert val_defect_set == expected_defects
