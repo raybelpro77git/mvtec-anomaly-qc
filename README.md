@@ -259,11 +259,22 @@ haut. Deux points à retenir :
 | `GET /docs` | documentation interactive générée par FastAPI |
 
 **Lancer l'API avec Docker.** Les artefacts (banques et `config.json`, environ
-100 Mo) ne sont pas dans git : ils se construisent à partir de MVTec AD, puis sont
-copiés dans l'image.
+100 Mo) ne sont pas dans git. Ils sont publiés dans la
+[release v0.1.0](https://github.com/raybelpro77git/mvtec-anomaly-qc/releases/tag/v0.1.0),
+avec leur empreinte SHA-256 :
 
 ```bash
-uv run python scripts/build_artifacts.py   # banques et seuils dans artifacts/
+gh release download v0.1.0 --pattern "artifacts-v0.1.0.tar.gz*"
+sha256sum -c artifacts-v0.1.0.tar.gz.sha256   # vérifie le téléchargement
+tar -xzf artifacts-v0.1.0.tar.gz              # crée artifacts/
+```
+
+On peut aussi les reconstruire à partir de MVTec AD avec
+`uv run python scripts/build_artifacts.py`. Les banques sont dérivées des images de
+MVTec AD : elles suivent la même licence (CC BY-NC-SA 4.0, usage non commercial).
+Une fois `artifacts/` en place :
+
+```bash
 docker build -t mvtec-anomaly-qc:0.1.0 .
 docker run --rm -p 8000:8000 mvtec-anomaly-qc:0.1.0
 ```
@@ -378,8 +389,8 @@ par la CI GitHub Actions (PyTorch CPU) sur `main` et sur chaque pull request.
 
 ## Licence et attribution
 
-Les images de MVTec AD et les figures qui en sont dérivées (`reports/figures/`) sont
-sous licence [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) :
+Les images de MVTec AD, les figures qui en sont dérivées (`reports/figures/`) et les
+banques de mémoire publiées dans la release sont sous licence [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) :
 usage non commercial uniquement.
 
 > Paul Bergmann, Kilian Batzner, Michael Fauser, David Sattlegger, Carsten Steger.
