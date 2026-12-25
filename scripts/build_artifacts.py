@@ -2,7 +2,8 @@
 
 Les taux d'erreur affichés (FNR, FPR) et le coût sont mesurés sur l'ensemble
 de validation utilisé pour choisir le seuil : ils sont donc optimistes.
-La performance attendue en production est celle mesurée sur les folds de la V3.
+La performance attendue en production est celle mesurée sur les folds de la V3,
+avec un coreset à 5 % (évaluation V4, expérience v4-coreset-0.05).
 """
 
 import argparse
@@ -66,25 +67,26 @@ def parse_args() -> argparse.Namespace:
         default=REPO_ROOT / "artifacts",
         help="Dossier de sortie des artefacts (défaut : artifacts).",
     )
-    # Les valeurs par défaut ci-dessous doivent rester identiques à celles de la V3 :
-    # c'est ce qui rend les performances mesurées en V3 valables pour le modèle déployé.
+    # Les valeurs par défaut doivent rester identiques à celles de l'évaluation
+    # citée (V3, et V4 pour le coreset à 5 % : expérience v4-coreset-0.05) :
+    # c'est ce qui rend les performances mesurées valables pour le modèle déployé.
     parser.add_argument(
         "--coreset-ratio",
         type=float,
-        default=0.1,
-        help="Ratio de sous-échantillonnage coreset (défaut : 0.1).",
+        default=0.05,
+        help="Ratio de sous-échantillonnage coreset (défaut : %(default)s).",
     )
     parser.add_argument(
         "--prevalence",
         type=float,
         default=0.01,
-        help="Prévalence attendue des défauts (défaut : 0.01).",
+        help="Prévalence attendue des défauts (défaut : %(default)s).",
     )
     parser.add_argument(
         "--cost-ratio",
         type=float,
         default=50.0,
-        help="Rapport de coût faux négatif / faux positif (défaut : 50).",
+        help="Rapport de coût faux négatif / faux positif (défaut : %(default)s).",
     )
     return parser.parse_args()
 
