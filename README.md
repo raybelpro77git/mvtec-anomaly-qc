@@ -4,11 +4,16 @@ Détecter et localiser des défauts sur des pièces industrielles **jamais vus p
 l'entraînement**, puis transformer le score du modèle en décision d'usine (accepter ou
 rejeter) au moindre coût.
 
-**Résultat principal (V3, PatchCore) :** sur des types de défauts tenus à l'écart de
-tout l'apprentissage, le modèle localise les défauts avec une AUPRO@0,3 de **0,952**.
-Avec le seuil qui minimise le coût métier sur la validation (hypothèse : 1 % de pièces
-défectueuses, un défaut manqué coûtant 50 fois une fausse alarme), il ne manque que
-**6,4 %** des pièces défectueuses pour **9,9 %** de fausses alarmes sur le test.
+**Résultat principal (V4, PatchCore allégé) :** sur des types de défauts tenus à
+l'écart de tout l'apprentissage, le modèle localise les défauts avec une AUPRO@0,3 de
+**0,950**. Avec le seuil qui minimise le coût métier sur la validation (hypothèse : 1 %
+de pièces défectueuses, un défaut manqué coûtant 50 fois une fausse alarme), il manque
+**13,0 %** des pièces défectueuses pour **5,8 %** de fausses alarmes sur le test.
+
+**Optimisation (V4) :** une banque de mémoire deux fois plus petite rend la prédiction
+sur CPU **1,6 à 1,8 fois plus rapide** (58 à 78 ms par image), sans perte de tri
+détectable. Elle a un effet secondaire, mesuré et documenté : le seuil de `screw`
+devient instable ([voir plus bas](#optimisation-embarquée-v4)).
 
 **Déploiement :** le modèle est servi par une API FastAPI, emballée dans une image
 Docker (PyTorch CPU), avec une page de démo qui affiche la décision et la carte de
@@ -31,6 +36,7 @@ noisette sans défaut la plus suspecte.*
 - [Versions et résultats](#versions-et-résultats)
 - [Localisation des défauts (V3)](#localisation-des-défauts-v3)
 - [Seuil de décision au coût métier](#seuil-de-décision-au-coût-métier)
+- [Optimisation embarquée (V4)](#optimisation-embarquée-v4)
 - [Déploiement : API, Docker et démo](#déploiement--api-docker-et-démo)
 - [Limites connues](#limites-connues)
 - [Reproduire les résultats](#reproduire-les-résultats)
@@ -110,6 +116,7 @@ AUROC image, moyenne des 14 folds.
 | V1 | ResNet-18 ImageNet affiné, classifieur supervisé bon / défectueux, 3 seeds | 0,995 | 0,959 |
 | V2 | PatchCore : ResNet-18 gelé, banque de patchs normaux, coreset 10 % | 0,984 | **0,973** |
 | V3 | V2 + cartes de chaleur évaluées sur les masques + seuil au coût | 0,984 | **0,973** |
+| V4 | V3 avec un coreset à 5 % (modèle de production) | 0,984 | **0,978** |
 
 **V1 → V2.** Le classifieur supervisé apprend les défauts : il est presque parfait sur
 les types qu'il a vus (0,995), mais perd 3,6 points sur un type nouveau (0,959).
@@ -187,10 +194,16 @@ test.
 
 Hypothèse principale : **p = 1 %, rapport = 50**.
 
-| | FNR (défauts manqués) | FPR (fausses alarmes) |
-|---|---|---|
-| `test_seen` | 0,088 | 0,099 |
-| `test_unseen` | **0,064** | **0,099** |
+| | FNR (défauts manqués) | FPR (fausses alarmes) | Coût |
+|---|---|---|---|
+| V3 (coreset 10 %), `test_seen` | 0,088 | 0,099 | 0,142 |
+| V3 (coreset 10 %), `test_unseen` | 0,064 | 0,099 | 0,131 |
+| V4 (coreset 5 %), `test_seen` | 0,172 | 0,058 | 0,144 |
+| V4 (coreset 5 %), `test_unseen` | **0,130** | **0,058** | **0,123** |
+
+Le coût est le même pour les deux versions, mais le compromis a changé : la V4 manque
+plus de défauts et fait moins de fausses alarmes. L'explication est détaillée dans la
+section [V4](#le-seuil-de-screw-devient-instable).
 
 - Le seuil ne dépend que de `k = rapport × p / (1 − p)` (ici k ≈ 0,5). La grille de
   sensibilité, 9 hypothèses de k = 0,05 à 10,5, le confirme : deux hypothèses de même k
@@ -202,34 +215,122 @@ Hypothèse principale : **p = 1 %, rapport = 50**.
   d'abord les pièces sans défaut et garde le seuil haut ; au-dessus de 1, elle baisse le
   seuil pour rattraper plus de défauts.
 - Le seuil a été déterminé avec les seuls types de défauts connus, et il tient face au
-  type tenu à l'écart : pas plus de défauts manqués sur `test_unseen` (0,064) que sur
-  `test_seen` (0,088).
+  type tenu à l'écart : pas plus de défauts manqués sur `test_unseen` que sur
+  `test_seen`, en V3 (0,064 contre 0,088) comme en V4 (0,130 contre 0,172).
 - Sur hazelnut, la validation est parfaitement séparée : le coût ne départage aucune
   hypothèse et le seuil reste le même pour tout k. Une validation plus grande serait
   nécessaire en production.
 
-Détails par fold et par hypothèse : `reports/threshold_v3.csv`.
+Détails par fold et par hypothèse : `reports/threshold_v3.csv` et
+`reports/threshold_v4-coreset-0.05.csv`.
+
+## Optimisation embarquée (V4)
+
+Objectif : rendre le modèle plus rapide et plus léger sur CPU, sans perdre en qualité,
+et le prouver.
+
+**Où va le temps.** Le script `benchmark_latency.py` chronomètre chaque étape d'une
+prédiction sur CPU (8 threads, médiane de 30 appels après 5 d'échauffement). Avec la
+banque de la V3, la recherche du plus proche voisin prend **58 à 71 %** du temps : chacun
+des 784 patchs de l'image est comparé à tous les patchs de la banque, soit environ
+20 millions de distances pour hazelnut. Le ResNet-18 ne prend que 9 ms. Accélérer le
+réseau aurait donc peu servi : le levier, c'était la taille de la banque.
+
+**Une banque deux fois plus petite.** Le coreset garde 5 % des patchs au lieu de 10 %.
+
+| | carpet | hazelnut | screw |
+|---|---|---|---|
+| Patchs dans la banque | 18 894 → 9 447 | 26 420 → 13 210 | 22 030 → 11 015 |
+| Étape distances (ms) | 54,6 → 16,5 | 90,6 → 35,1 | 73,2 → 30,1 |
+| Prédiction complète (ms) | 94,5 → 58,4 | 130,5 → 78,3 | 103,5 → 58,8 |
+| Fichier `memory.pt` (Mo) | 29 → 14,5 | 40 → 20,3 | 34 → 16,9 |
+
+- Les distances vont **2,5 à 3,3 fois plus vite**, pas seulement 2 fois. Hypothèse, non
+  prouvée : une banque plus petite tient mieux dans la mémoire cache du processeur.
+- La prédiction complète gagne « seulement » 1,6 à 1,8 fois : le reste du calcul ne
+  change pas. Sur carpet, le décodage de l'image (29,6 ms) devient même l'étape la plus
+  lente.
+- Deux mesures identiques peuvent différer d'environ 10 % (bruit de la machine) : seuls
+  des gains nettement plus grands sont retenus.
+
+**La qualité du tri ne bouge pas.** Moyennes des folds sur `test_unseen` :
+
+| | carpet | hazelnut | screw | Moyenne |
+|---|---|---|---|---|
+| AUROC image (10 % → 5 %) | 0,969 → 0,971 | 1,000 → 1,000 | 0,955 → 0,968 | 0,973 → 0,978 |
+| AUPRO@0,3 | 0,949 → 0,947 | 0,928 → 0,930 | 0,974 → 0,974 | 0,952 → 0,950 |
+| AUPRO@0,05 | 0,783 → 0,780 | 0,751 → 0,752 | 0,851 → 0,851 | 0,798 → 0,795 |
+
+Le bootstrap apparié des AUROC ne montre aucune perte : aucun des 28 intervalles B − A
+n'est entièrement sous 0. Le coreset garde les patchs les plus différents les uns des
+autres. Ceux qu'on retire sont surtout des quasi-doublons.
+
+### Le seuil de screw devient instable
+
+Le coût moyen ne change pas, mais sur screw le seuil a basculé d'une stratégie à
+l'autre :
+
+| screw, `test_unseen` | Défauts manqués | Fausses alarmes | Coût |
+|---|---|---|---|
+| Coreset 10 % | 3,4 % | 18,8 % | 0,203 |
+| Coreset 5 % | 26,3 % | 0,0 % | 0,132 |
+
+Sur screw, les scores des vis saines et défectueuses se chevauchent. Deux stratégies
+coûtent presque la même chose : un seuil bas (attraper les défauts, accepter quelques
+fausses alarmes) ou un seuil haut (aucune fausse alarme, laisser passer les défauts
+discrets).
+
+Pour savoir si ce saut vient de la banque ou de la petite taille de la validation,
+`threshold_stability.py` garde le modèle fixe et rejoue le choix du seuil sur
+1 000 validations tirées au hasard :
+
+| Catégorie | Coreset | Seuils p5–p95 | Tirages qui choisissent « zéro fausse alarme » |
+|---|---|---|---|
+| carpet | 10 % / 5 % | 1,20–1,26 / 1,20–1,47 | 3 % / 5 % |
+| hazelnut | 10 % / 5 % | 2,33–2,46 / 2,33–2,46 | 53 % / 55 % |
+| screw | 10 % / 5 % | 1,42–1,55 / 1,52–1,60 | **0,5 % / 44 %** |
+
+- **Avec la banque à 10 %, le seuil de screw est stable** : il choisit presque toujours
+  la même stratégie. **Avec la banque à 5 %, c'est pile ou face.** La banque plus petite
+  a mis les deux stratégies à égalité, et la petite validation (80 vis saines,
+  119 défectueuses) suffit ensuite à faire pencher d'un côté ou de l'autre.
+- **Sur hazelnut**, l'hésitation existe avec les deux banques : là, c'est la validation
+  seule qui joue, mais les seuils restent proches (2,33 à 2,46).
+
+**Choix retenu : le coreset à 5 % pour les trois catégories.** Sous l'hypothèse de coût
+choisie, screw fait même mieux sur le test (0,132 contre 0,203). La banque plus petite
+n'a pas dégradé le tri : elle a révélé la fragilité de la règle de choix du seuil, qui
+hésite entre deux stratégies presque équivalentes. Ni 5 % ni 10 % ne corrigent cette
+règle. Pour une vraie usine, 26 % de vis défectueuses non signalées peut être
+inacceptable : il faudrait alors fixer une contrainte explicite sur les défauts manqués
+(voir les limites).
+
+Détails : `reports/latency_*.csv`, `reports/bootstrap_diff_v3-localisation-8n_vs_v4-coreset-0.05.csv`,
+`reports/threshold_stability.csv`.
 
 ## Déploiement : API, Docker et démo
 
 ![Page de démo : noisette défectueuse, carte de chaleur et superposition](reports/figures/demo_hazelnut.jpg)
 
-*Page de démo servie par le conteneur Docker. La noisette est jugée défectueuse
-(score 3,339 pour un seuil de 2,414) et la zone la plus chaude de la carte tombe sur le
-trou. Toutes les images de défaut ont servi à déterminer le seuil de production : la
+*Page de démo servie par le conteneur Docker (v0.2.0). La noisette est jugée
+défectueuse (score 3,339 pour un seuil de 2,424) et la zone la plus chaude de la carte
+tombe sur le trou. Toutes les images de défaut ont servi à déterminer le seuil de production : la
 figure montre le fonctionnement, pas une performance.*
 
 **Le modèle de production.** Les 14 folds servent à mesurer. Pour servir, une banque
 par catégorie est construite avec davantage de données (`splits/<catégorie>/production.json`) :
-80 % de `train/good` et 60 % de `test/good` dans la banque ; 20 % de `train/good`,
-40 % de `test/good` et toutes les images de défaut pour déterminer le seuil, avec la
-même règle de coût (p = 1 %, rapport 50).
+80 % de `train/good` et 60 % de `test/good` dans la banque, réduite à 5 % par le
+coreset ; 20 % de `train/good`, 40 % de `test/good` et toutes les images de défaut pour
+déterminer le seuil, avec la même règle de coût (p = 1 %, rapport 50).
 
 | Catégorie | Seuil | FNR | FPR | FPR sur les pièces de `test/good` |
 |---|---|---|---|---|
-| carpet | 1,217 | 0,034 | 0,015 | 0,091 (1 sur 11) |
-| hazelnut | 2,414 | 0,014 | 0,000 | 0,000 (0 sur 16) |
-| screw | 1,509 | 0,160 | 0,025 | 0,000 (0 sur 16) |
+| carpet | 1,268 | 0,056 | 0,015 | 0,091 (1 sur 11) |
+| hazelnut | 2,424 | 0,014 | 0,000 | 0,000 (0 sur 16) |
+| screw | 1,588 | 0,227 | 0,000 | 0,000 (0 sur 16) |
+
+Deux constructions successives à partir du même commit donnent exactement les mêmes
+seuils : la construction est reproductible.
 
 Ces taux sont mesurés sur les images qui ont servi à déterminer le seuil : ils sont
 optimistes. Les estimations sur des défauts jamais vus sont celles des folds, plus
@@ -241,11 +342,12 @@ haut. Deux points à retenir :
   ce sont les plus proches de la production. Sur une seule pièce, ce taux est très
   incertain (intervalle à 95 % d'environ 2 % à 38 %), mais il montre où se trouvent
   les difficultés.
-- **screw** : 19 des 119 vis défectueuses restent sous le seuil. Leurs scores sont
-  mêlés à ceux des vis sans défaut : pour les rattraper, il faudrait baisser le seuil,
-  et des vis normales se mettraient à sonner. Comme les pièces sans défaut sont bien
-  plus nombreuses (k ≈ 0,5), chaque fausse alarme ajoutée pèse ici autant que trois
-  vis rattrapées, et la règle garde le seuil haut. Avec des défauts plus fréquents, ou
+- **screw** : 27 des 119 vis défectueuses restent sous le seuil (19 avec la banque à
+  10 % de la v0.1.0). Leurs scores sont mêlés à ceux des vis sans défaut : pour les
+  rattraper, il faudrait baisser le seuil, et des vis normales se mettraient à sonner.
+  Comme les pièces sans défaut sont bien plus nombreuses (k ≈ 0,5), chaque fausse
+  alarme ajoutée pèse ici autant que trois vis rattrapées, et la règle garde le seuil
+  haut. Ce seuil est instable (section V4). Avec des défauts plus fréquents, ou
   un défaut manqué plus coûteux, le seuil descendrait : le bon seuil dépend du modèle,
   mais aussi de l'usine.
 
@@ -259,15 +361,18 @@ haut. Deux points à retenir :
 | `GET /docs` | documentation interactive générée par FastAPI |
 
 **Lancer l'API avec Docker.** Les artefacts (banques et `config.json`, environ
-100 Mo) ne sont pas dans git. Ils sont publiés dans la
-[release v0.1.0](https://github.com/raybelpro77git/mvtec-anomaly-qc/releases/tag/v0.1.0),
+52 Mo) ne sont pas dans git. Ils sont publiés dans la
+[release v0.2.0](https://github.com/raybelpro77git/mvtec-anomaly-qc/releases/tag/v0.2.0),
 avec leur empreinte SHA-256 :
 
 ```bash
-gh release download v0.1.0 --pattern "artifacts-v0.1.0.tar.gz*"
-sha256sum -c artifacts-v0.1.0.tar.gz.sha256   # vérifie le téléchargement
-tar -xzf artifacts-v0.1.0.tar.gz              # crée artifacts/
+gh release download v0.2.0 --pattern "artifacts-v0.2.0.tar.gz*"
+sha256sum -c artifacts-v0.2.0.tar.gz.sha256   # vérifie le téléchargement
+tar -xzf artifacts-v0.2.0.tar.gz              # crée artifacts/
 ```
+
+Les artefacts de la V3 (coreset 10 %) restent disponibles dans la
+[release v0.1.0](https://github.com/raybelpro77git/mvtec-anomaly-qc/releases/tag/v0.1.0).
 
 On peut aussi les reconstruire à partir de MVTec AD avec
 `uv run python scripts/build_artifacts.py`. Les banques sont dérivées des images de
@@ -275,8 +380,8 @@ MVTec AD : elles suivent la même licence (CC BY-NC-SA 4.0, usage non commercial
 Une fois `artifacts/` en place :
 
 ```bash
-docker build -t mvtec-anomaly-qc:0.1.0 .
-docker run --rm -p 8000:8000 mvtec-anomaly-qc:0.1.0
+docker build -t mvtec-anomaly-qc:0.2.0 .
+docker run --rm -p 8000:8000 mvtec-anomaly-qc:0.2.0
 ```
 
 Puis ouvrir `http://127.0.0.1:8000/`, ou appeler l'API directement :
@@ -293,8 +398,9 @@ défaut `cuda` si disponible, sinon `cpu`).
 
 **Choix notables.**
 
-- **Image PyTorch CPU** (683 Mo compressée) : elle tourne sur n'importe quelle machine,
-  sans carte NVIDIA. Les scores diffèrent du GPU d'environ 5 × 10⁻⁵ (1,59460 contre
+- **Image PyTorch CPU** (640 Mo compressée, 2,71 Go sur disque) : elle tourne sur
+  n'importe quelle machine, sans carte NVIDIA. Les banques n'en représentent que 4 % ;
+  le reste est surtout PyTorch. Les scores diffèrent du GPU d'environ 5 × 10⁻⁵ (1,59460 contre
   1,59464 sur `screw/thread_side/000`), sans changer la décision.
 - **Même PyTorch qu'en évaluation** : `torch==2.11.0` est épinglé dans les deux extras
   (`cpu` pour Docker et la CI, `cu128` en développement).
@@ -324,8 +430,12 @@ Résumé ci-dessous ; la fiche complète est dans [`MODEL_CARD.md`](MODEL_CARD.m
   du seuil n'ont pas encore d'intervalle de confiance.
 - **Coûts et prévalence supposés**, pas mesurés en usine.
 - **Seuils de production mesurés sur leur propre validation** : leurs taux d'erreur
-  sont optimistes, et sur screw, 16 % des vis défectueuses de cette validation restent
+  sont optimistes, et sur screw, 23 % des vis défectueuses de cette validation restent
   déjà sous le seuil.
+- **Seuil de screw instable** avec le coreset à 5 % : sur 1 000 validations tirées au
+  hasard, 44 % choisissent la stratégie « zéro fausse alarme » et 56 % l'autre. Sur le
+  test, 26 % des vis défectueuses passent. Une règle plus robuste (contrainte sur les
+  défauts manqués, ou médiane des seuils du bootstrap) reste à évaluer.
 - **Banque construite avec 40 % de `test/good`**, écart assumé à l'article PatchCore
   (nécessaire pour corriger le raccourci de provenance).
 
@@ -362,12 +472,24 @@ uv run python scripts/compare_versions.py
 uv run python scripts/evaluate_v3.py
 uv run python scripts/threshold_v3.py
 uv run python scripts/plot_heatmaps.py --category hazelnut --held-out crack --n-rows 4 --dpi 100 --format jpg
+
+# V4 : coreset à 5 %, comparaison, seuil, stabilité, artefacts de production, latence
+uv run python scripts/evaluate_v3.py --coreset-ratio 0.05 --experiment v4-coreset-0.05
+uv run python scripts/compare_versions.py --experiment-a v3-localisation-8n --experiment-b v4-coreset-0.05
+uv run python scripts/threshold_v3.py --coreset-ratio 0.05 --predictions-experiment v4-coreset-0.05 \
+  --experiment v4-threshold-coreset-0.05 --out reports/threshold_v4-coreset-0.05.csv
+uv run python scripts/threshold_stability.py
+uv run python scripts/build_artifacts.py
+uv run python scripts/benchmark_latency.py --output reports/latency_coreset5.csv
 ```
+
+Les mesures de latence dépendent de la machine : elles ne se comparent qu'à matériel
+et nombre de threads identiques.
 
 Les runs sont enregistrés dans `mlflow.db` ; pour les parcourir :
 `uv run mlflow ui --backend-store-uri sqlite:///mlflow.db`.
 
-Tests et qualité : `uv run pytest` (186 tests), `uv run ruff check .`, exécutés aussi
+Tests et qualité : `uv run pytest` (197 tests), `uv run ruff check .`, exécutés aussi
 par la CI GitHub Actions (PyTorch CPU) sur `main` et sur chaque pull request.
 
 ## Organisation du dépôt
@@ -377,12 +499,12 @@ par la CI GitHub Actions (PyTorch CPU) sur `main` et sur chaque pull request.
 | `src/anomaly_qc/data/` | inventaire, splits, dataset, transformations, masques |
 | `src/anomaly_qc/models/` | classifieur V1, PatchCore (extracteur, banque, coreset, cartes) |
 | `src/anomaly_qc/training/` | entraînement V1, pipeline PatchCore partagé V2 / V3 |
-| `src/anomaly_qc/evaluation/` | bootstrap, métriques de localisation, seuil au coût |
+| `src/anomaly_qc/evaluation/` | bootstrap, métriques de localisation, seuil au coût et sa stabilité, mesure de latence |
 | `src/anomaly_qc/tracking.py` | traçabilité MLflow (commit, état du dépôt, empreintes) |
 | `src/anomaly_qc/visualization.py` | figures des cartes de chaleur |
 | `src/anomaly_qc/deployment/` | artefacts, détecteur, rendu de la carte, API FastAPI, réglages, point d'entrée Uvicorn, page de démo |
 | `Dockerfile`, `.dockerignore` | image de l'API (PyTorch CPU, artefacts et poids inclus) |
-| `scripts/` | points d'entrée minces, un par étape |
+| `scripts/` | points d'entrée minces, un par étape (dont le benchmark de latence et la stabilité du seuil) |
 | `splits/` | les 14 folds en JSON et le découpage de production par catégorie |
 | `reports/` | résultats chiffrés (CSV) et figures citées ici |
 | `tests/` | tests unitaires (pytest) |
