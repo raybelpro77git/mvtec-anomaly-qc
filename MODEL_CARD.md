@@ -10,7 +10,7 @@
 | Données d'apprentissage | Pièces sans défaut uniquement (`train_normal`) ; aucun défaut n'est vu par la banque |
 | Sorties | Un score d'anomalie par image (maximum de la carte 28 × 28) et une carte de chaleur 224 × 224 |
 | Décision | Rejeter si `score >= seuil` ; un seuil par catégorie, déterminé au coût métier sur la validation |
-| Version | V3, branche `feat/v3-localisation` |
+| Version | V3 et déploiement (API FastAPI, image Docker PyTorch CPU), branche `feat/deploiement` |
 
 ## Usage prévu
 
@@ -52,6 +52,30 @@ FNR 0,064 et FPR 0,099 sur `test_unseen` ; FNR 0,088 et FPR 0,099 sur `test_seen
 Les AUROC image ont des intervalles de confiance par bootstrap (`reports/bootstrap_*.csv`) ;
 les taux du seuil n'en ont pas encore.
 
+## Modèle de production
+
+Le modèle servi par l'API n'est pas celui d'un fold : une banque par catégorie est
+construite avec davantage de données (`splits/<catégorie>/production.json`).
+
+- **Banque** : 80 % de `train/good` et 60 % de `test/good`, coreset 10 %.
+- **Seuil** : déterminé avec la même règle de coût (p = 1 %, rapport 50) sur 20 % de
+  `train/good`, 40 % de `test/good` et toutes les images de défaut.
+
+| Catégorie | Seuil | FNR | FPR | FPR sur les pièces de `test/good` |
+|---|---|---|---|---|
+| carpet | 1,217 | 0,034 | 0,015 | 0,091 (1 sur 11) |
+| hazelnut | 2,414 | 0,014 | 0,000 | 0,000 (0 sur 16) |
+| screw | 1,509 | 0,160 | 0,025 | 0,000 (0 sur 16) |
+
+Ces taux sont mesurés sur les images qui ont servi à déterminer le seuil : ils sont
+optimistes. Les estimations sur des défauts jamais vus restent celles des folds
+(section Évaluation).
+
+**Calcul sur CPU.** L'image Docker utilise PyTorch CPU, à la même version (2.11.0) que
+les évaluations faites sur GPU. Les scores diffèrent d'environ 5 × 10⁻⁵ (1,59460 sur GPU
+contre 1,59464 sur CPU pour `screw/thread_side/000`) : une décision ne pourrait changer
+que pour une pièce dont le score tombe à moins de 10⁻⁴ du seuil.
+
 ## Limites et risques connus
 
 - **Défauts peu contrastés.** Les fils sombres et fins sur `carpet` sont souvent manqués :
@@ -72,6 +96,10 @@ les taux du seuil n'en ont pas encore.
   parfaitement séparée : le seuil tombe au milieu de l'écart entre les scores des pièces
   sans défaut et ceux des pièces défectueuses, quelles que soient les hypothèses de coût.
   7,3 % des défauts inconnus tombent pourtant dans cet écart, sous le seuil.
+- **Seuils de production optimistes.** Leurs taux sont mesurés sur leur propre
+  validation. Sur `carpet`, le FPR global de 1,5 % cache 9,1 % de fausses alarmes sur les
+  pièces de `test/good` ; sur `screw`, 16 % des vis défectueuses de cette validation
+  restent déjà sous le seuil.
 - **Coûts et prévalence supposés.** p et le rapport de coût sont des hypothèses documentées,
   à remplacer par les données qualité de l'usine.
 - **Écart à l'article.** La banque inclut 40 % des images de `test/good`, pour supprimer un
