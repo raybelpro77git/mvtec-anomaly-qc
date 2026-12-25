@@ -1,6 +1,7 @@
 """Point d'entrée en ligne de commande pour générer les splits JSON MVTec AD.
 
-Écrit un fichier JSON par fold dans splits/<catégorie>/, à versionner dans git.
+Écrit un fichier JSON par fold et un fichier de production par catégorie dans
+splits/<catégorie>/, à versionner dans git.
 
 Exemple :
 
@@ -10,7 +11,7 @@ Exemple :
 import argparse
 from pathlib import Path
 
-from anomaly_qc.data.splits import write_category_splits
+from anomaly_qc.data.splits import write_category_splits, write_production_split
 
 
 def parse_args() -> argparse.Namespace:
@@ -21,7 +22,9 @@ def parse_args() -> argparse.Namespace:
         et seed (int).
     """
     parser = argparse.ArgumentParser(
-        description="Génère les fichiers JSON de découpage (folds) pour MVTec AD."
+        description=(
+            "Génère les fichiers JSON de découpage (folds et production) pour MVTec AD."
+        )
     )
     parser.add_argument(
         "--root",
@@ -55,22 +58,30 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
-    """Génère les folds de chaque catégorie et affiche les fichiers écrits.
+    """Génère les folds et le fichier de production de chaque catégorie.
 
     Raises:
         ValueError: Si une catégorie n'existe pas (propagée depuis
             write_category_splits).
     """
     args = parse_args()
-    all_paths: list[Path] = []
+    all_folds: list[Path] = []
+    all_prod: list[Path] = []
 
     for category in args.categories:
         paths = write_category_splits(args.root, category, args.out_dir, args.seed)
         for path in paths:
             print(path)
-        all_paths.extend(paths)
+        all_folds.extend(paths)
 
-    print(f"{len(all_paths)} folds écrits dans {args.out_dir}/")
+        prod_path = write_production_split(args.root, category, args.out_dir, args.seed)
+        print(prod_path)
+        all_prod.append(prod_path)
+
+    print(
+        f"{len(all_folds)} folds et {len(all_prod)} fichiers de production "
+        f"écrits dans {args.out_dir}/"
+    )
 
 
 if __name__ == "__main__":

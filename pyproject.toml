@@ -5,16 +5,33 @@ description = "Détection d'anomalies industrielles sur MVTec AD"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi>=0.168.1",
     "matplotlib>=3.11.2",
     "mlflow>=3.18.1",
     "numpy>=2.5.5",
     "pandas>=3.1.2",
     "pillow>=13.0.0",
+    "python-multipart>=0.0.34",
     "pyyaml>=6.0.5",
     "scikit-learn>=1.10.0",
     "scipy>=1.18.1",
-    "torch>=2.11.0",
-    "torchvision>=0.26.0",
+    "uvicorn>=0.57.0",
+]
+
+# PyTorch est installé à part : --extra cu128 sur une machine avec GPU,
+# --extra cpu pour l'image Docker et la CI (roues bien plus légères).
+# Attention : un simple `uv sync` sans --extra désinstalle PyTorch.
+# Versions épinglées (==) : sans cela, uv choisit la dernière version de
+# chaque index et le CPU passerait à une autre version que le GPU, donc
+# l'API ne tournerait pas avec le PyTorch mesuré pendant l'évaluation.
+[project.optional-dependencies]
+cpu = [
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+]
+cu128 = [
+    "torch==2.11.0",
+    "torchvision==0.26.0",
 ]
 
 [project.scripts]
@@ -24,17 +41,41 @@ anomaly-qc = "anomaly_qc:main"
 requires = ["uv_build>=0.13.15,<0.14.0"]
 build-backend = "uv_build"
 
+[tool.uv]
+# Les deux extras s'excluent : uv ne les résout jamais ensemble.
+conflicts = [
+    [
+        { extra = "cpu" },
+        { extra = "cu128" },
+    ],
+]
+
+# explicit = true : seuls les paquets qui désignent l'index dans
+# [tool.uv.sources] en viennent ; tout le reste vient de PyPI.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
 [[tool.uv.index]]
 name = "pytorch-cu128"
 url = "https://download.pytorch.org/whl/cu128"
 explicit = true
 
+# Chaque extra choisit son index pour torch et torchvision.
 [tool.uv.sources]
-torch = { index = "pytorch-cu128" }
-torchvision = { index = "pytorch-cu128" }
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu128", extra = "cu128" },
+]
+torchvision = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu128", extra = "cu128" },
+]
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.2",
     "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]

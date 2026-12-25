@@ -5,6 +5,9 @@ Pour chaque catégorie, chaque image reçoit un rôle fixe une seule fois
 de l'entraînement et de la validation (build_fold). Les folds sont écrits en
 JSON dans splits/<catégorie>/fold_<type>.json et versionnés dans git, pour que
 V1, V2 et V3 soient toujours évaluées sur exactement les mêmes images.
+
+build_production_split regroupe les mêmes rôles en un découpage unique pour
+le déploiement, sans type tenu à l'écart (splits/<catégorie>/production.json).
 """
 
 import json
@@ -12,6 +15,21 @@ import random
 from pathlib import Path
 
 from anomaly_qc.data.inventory import list_images
+
+
+def _write_json(path: Path, content: dict) -> None:
+    """Écrit un dictionnaire en JSON, avec un formatage stable pour git.
+
+    Args:
+        path: Chemin du fichier à écrire (écrasé s'il existe).
+        content: Le dictionnaire à écrire.
+    """
+    with open(path, "w", encoding="utf-8") as f:
+        # indent=2 : une image par ligne, pour des diffs git précis.
+        json.dump(content, f, indent=2, ensure_ascii=False)
+        # Saut de ligne final : convention POSIX, sans lequel git affiche
+        # « No newline at end of file ».
+        f.write("\n")
 
 
 def split_files(
@@ -257,10 +275,106 @@ def write_category_splits(
             **fold,
         }
         path = category_out_dir / f"fold_{held_out}.json"
-        with open(path, "w", encoding="utf-8") as f:
-            # indent=2 : une image par ligne, pour des diffs git précis.
-            json.dump(content, f, indent=2, ensure_ascii=False)
-            f.write("\n")
+        _write_json(path, content)
         written_paths.append(path)
 
     return written_paths
+
+
+def build_production_split(roles: dict) -> dict[str, list[str]]:
+    """Regroupe les rôles d'une catégorie en un découpage de production.
+
+    En production, aucun type de défaut n'est tenu à l'écart. La banque
+    prend 80 % de train/good et 60 % de test/good. Le seuil est déterminé
+    sur des images que la banque n'a jamais vues : 20 % de train/good, les
+    40 % restants de test/good et toutes les images de tous les défauts. Une
+    pièce de la banque aurait un score proche de 0 et tirerait le seuil vers
+    le bas ; trop peu de pièces sans défaut en validation rendraient chaque
+    fausse alarme trop coûteuse (voir le commentaire plus bas).
+
+    Les clés reprennent celles des folds (train_normal, val_normal,
+    val_defect), pour réutiliser build_category_memory et score_validation
+    sans les modifier. Il n'y a plus de test indépendant : les taux mesurés
+    sur val_normal et val_defect sont optimistes, la performance attendue
+    reste celle mesurée sur les folds de la V3.
+
+    Args:
+        roles: Les rôles renvoyés par assign_roles.
+
+    Returns:
+        Un dictionnaire avec les clés "train_normal", "val_normal" et
+        "val_defect", chacune associée à une liste triée de chemins.
+
+    Raises:
+        ValueError: Si la catégorie n'a aucun type de défaut.
+    """
+    # Sans défaut, le seuil n'aurait rien à séparer : error_rates planterait
+    # plus loin avec un message moins clair.
+    if not roles["defects"]:
+        raise ValueError("Aucun type de défaut : impossible de déterminer un seuil.")
+
+    # Tous les types et toutes leurs parties : aucun défaut n'est tenu à
+    # l'écart en production.
+    all_defects = [
+        path
+        for splits in roles["defects"].values()
+        for paths in splits.values()
+        for path in paths
+    ]
+
+    # val_normal des rôles mélange 20 % de train/good et 20 % de test/good.
+    # La part de train/good reste en validation : avec les 40 % de test/good
+    # seuls, la validation n'aurait que 11 à 16 pièces sans défaut, et une
+    # seule fausse alarme y pèserait autant qu'une quinzaine de défauts
+    # manqués (mesuré le 24/12/2026 sur screw : FNR 17,6 %, FPR 0).
+    val_from_train = [p for p in roles["val_normal"] if "/train/good/" in p]
+    val_from_test = [p for p in roles["val_normal"] if "/test/good/" in p]
+
+    return {
+        "train_normal": sorted(roles["train_normal"] + val_from_test),
+        "val_normal": sorted(val_from_train + roles["test_good"]),
+        "val_defect": sorted(all_defects),
+    }
+
+
+def write_production_split(root: Path, category: str, out_dir: Path, seed: int) -> Path:
+    """Écrit le découpage de production d'une catégorie et renvoie son chemin.
+
+    La graine doit être celle des folds : assign_roles attribue alors les
+    mêmes rôles. La banque de production contient les images train_normal
+    des folds et la part de test/good de leur val_normal ; la validation du
+    seuil contient la part de train/good de leur val_normal et leurs pièces
+    sans défaut de test. La performance mesurée par la V3 reste ainsi
+    valable pour le modèle déployé.
+
+    Args:
+        root: Racine du dataset MVTec AD.
+        category: Nom de la catégorie, par exemple "carpet".
+        out_dir: Dossier de sortie ; le fichier va dans
+            out_dir/<catégorie>/production.json.
+        seed: Graine du tirage aléatoire, enregistrée dans le fichier.
+
+    Returns:
+        Le chemin du fichier écrit.
+
+    Raises:
+        ValueError: Si la catégorie n'existe pas ou n'a aucun défaut
+            (propagée depuis assign_roles et build_production_split).
+    """
+    roles = assign_roles(root, category, seed)
+    split = build_production_split(roles)
+
+    category_out_dir = out_dir / category
+    category_out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Les métadonnées en tête permettent de reconnaître le fichier à sa lecture.
+    content = {
+        "category": category,
+        "seed": seed,
+        "split": "production",
+        **split,
+    }
+    path = category_out_dir / "production.json"
+    _write_json(path, content)
+
+    return path

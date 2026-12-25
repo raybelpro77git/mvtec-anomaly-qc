@@ -10,6 +10,10 @@ Avec le seuil qui minimise le coût métier sur la validation (hypothèse : 1 % 
 défectueuses, un défaut manqué coûtant 50 fois une fausse alarme), il ne manque que
 **6,4 %** des pièces défectueuses pour **9,9 %** de fausses alarmes sur le test.
 
+**Déploiement :** le modèle est servi par une API FastAPI, emballée dans une image
+Docker (PyTorch CPU), avec une page de démo qui affiche la décision et la carte de
+chaleur ([voir plus bas](#déploiement--api-docker-et-démo)).
+
 ![Cartes de chaleur PatchCore sur hazelnut, type de défaut crack tenu à l'écart](reports/figures/heatmaps_hazelnut_crack.jpg)
 
 *De gauche à droite : image ; masque du défaut, c'est-à-dire la zone du défaut
@@ -27,6 +31,7 @@ noisette sans défaut la plus suspecte.*
 - [Versions et résultats](#versions-et-résultats)
 - [Localisation des défauts (V3)](#localisation-des-défauts-v3)
 - [Seuil de décision au coût métier](#seuil-de-décision-au-coût-métier)
+- [Déploiement : API, Docker et démo](#déploiement--api-docker-et-démo)
 - [Limites connues](#limites-connues)
 - [Reproduire les résultats](#reproduire-les-résultats)
 - [Organisation du dépôt](#organisation-du-dépôt)
@@ -190,6 +195,12 @@ Hypothèse principale : **p = 1 %, rapport = 50**.
 - Le seuil ne dépend que de `k = rapport × p / (1 − p)` (ici k ≈ 0,5). La grille de
   sensibilité, 9 hypothèses de k = 0,05 à 10,5, le confirme : deux hypothèses de même k
   donnent exactement les mêmes seuils.
+- **Ce que dit k.** Sur 1 000 pièces, p = 1 % donne 10 pièces défectueuses et 990 sans
+  défaut. Un défaut manqué coûte 50 fois une fausse alarme, mais les pièces sans défaut
+  sont 99 fois plus nombreuses : au total, les fausses alarmes pèsent environ deux fois
+  plus (990 contre 10 × 50 = 500). C'est ce que mesure k : sous 1, la règle protège
+  d'abord les pièces sans défaut et garde le seuil haut ; au-dessus de 1, elle baisse le
+  seuil pour rattraper plus de défauts.
 - Le seuil a été déterminé avec les seuls types de défauts connus, et il tient face au
   type tenu à l'écart : pas plus de défauts manqués sur `test_unseen` (0,064) que sur
   `test_seen` (0,088).
@@ -198,6 +209,104 @@ Hypothèse principale : **p = 1 %, rapport = 50**.
   nécessaire en production.
 
 Détails par fold et par hypothèse : `reports/threshold_v3.csv`.
+
+## Déploiement : API, Docker et démo
+
+![Page de démo : noisette défectueuse, carte de chaleur et superposition](reports/figures/demo_hazelnut.jpg)
+
+*Page de démo servie par le conteneur Docker. La noisette est jugée défectueuse
+(score 3,339 pour un seuil de 2,414) et la zone la plus chaude de la carte tombe sur le
+trou. Toutes les images de défaut ont servi à déterminer le seuil de production : la
+figure montre le fonctionnement, pas une performance.*
+
+**Le modèle de production.** Les 14 folds servent à mesurer. Pour servir, une banque
+par catégorie est construite avec davantage de données (`splits/<catégorie>/production.json`) :
+80 % de `train/good` et 60 % de `test/good` dans la banque ; 20 % de `train/good`,
+40 % de `test/good` et toutes les images de défaut pour déterminer le seuil, avec la
+même règle de coût (p = 1 %, rapport 50).
+
+| Catégorie | Seuil | FNR | FPR | FPR sur les pièces de `test/good` |
+|---|---|---|---|---|
+| carpet | 1,217 | 0,034 | 0,015 | 0,091 (1 sur 11) |
+| hazelnut | 2,414 | 0,014 | 0,000 | 0,000 (0 sur 16) |
+| screw | 1,509 | 0,160 | 0,025 | 0,000 (0 sur 16) |
+
+Ces taux sont mesurés sur les images qui ont servi à déterminer le seuil : ils sont
+optimistes. Les estimations sur des défauts jamais vus sont celles des folds, plus
+haut. Deux points à retenir :
+
+- **carpet** : la seule fausse alarme sur les 67 tapis sans défaut de la validation
+  tombe dans `test/good` : 1 sur 11 (9,1 %), contre 0 sur 56 dans `train/good`. Les
+  images de `test/good` ont été prises dans les conditions des pièces défectueuses :
+  ce sont les plus proches de la production. Sur une seule pièce, ce taux est très
+  incertain (intervalle à 95 % d'environ 2 % à 38 %), mais il montre où se trouvent
+  les difficultés.
+- **screw** : 19 des 119 vis défectueuses restent sous le seuil. Leurs scores sont
+  mêlés à ceux des vis sans défaut : pour les rattraper, il faudrait baisser le seuil,
+  et des vis normales se mettraient à sonner. Comme les pièces sans défaut sont bien
+  plus nombreuses (k ≈ 0,5), chaque fausse alarme ajoutée pèse ici autant que trois
+  vis rattrapées, et la règle garde le seuil haut. Avec des défauts plus fréquents, ou
+  un défaut manqué plus coûteux, le seuil descendrait : le bon seuil dépend du modèle,
+  mais aussi de l'usine.
+
+**L'API.**
+
+| Route | Rôle |
+|---|---|
+| `GET /` | page de démo |
+| `GET /health` | état du service et catégories chargées |
+| `POST /predict` | formulaire `file` + `category` : score, seuil, décision et carte de chaleur en PNG (base64) ; 422 si la catégorie est inconnue, 400 si le fichier n'est pas une image lisible |
+| `GET /docs` | documentation interactive générée par FastAPI |
+
+**Lancer l'API avec Docker.** Les artefacts (banques et `config.json`, environ
+100 Mo) ne sont pas dans git. Ils sont publiés dans la
+[release v0.1.0](https://github.com/raybelpro77git/mvtec-anomaly-qc/releases/tag/v0.1.0),
+avec leur empreinte SHA-256 :
+
+```bash
+gh release download v0.1.0 --pattern "artifacts-v0.1.0.tar.gz*"
+sha256sum -c artifacts-v0.1.0.tar.gz.sha256   # vérifie le téléchargement
+tar -xzf artifacts-v0.1.0.tar.gz              # crée artifacts/
+```
+
+On peut aussi les reconstruire à partir de MVTec AD avec
+`uv run python scripts/build_artifacts.py`. Les banques sont dérivées des images de
+MVTec AD : elles suivent la même licence (CC BY-NC-SA 4.0, usage non commercial).
+Une fois `artifacts/` en place :
+
+```bash
+docker build -t mvtec-anomaly-qc:0.1.0 .
+docker run --rm -p 8000:8000 mvtec-anomaly-qc:0.1.0
+```
+
+Puis ouvrir `http://127.0.0.1:8000/`, ou appeler l'API directement :
+
+```bash
+curl -F "file=@data/mvtec_ad/screw/test/thread_side/000.png" -F "category=screw" \
+  http://127.0.0.1:8000/predict
+```
+
+Sans Docker : `uv run uvicorn anomaly_qc.deployment.serve:app --port 8000`. Trois
+variables d'environnement règlent le service : `ARTIFACTS_DIR` (par défaut
+`artifacts`), `CATEGORIES` (par défaut `carpet,hazelnut,screw`) et `DEVICE` (par
+défaut `cuda` si disponible, sinon `cpu`).
+
+**Choix notables.**
+
+- **Image PyTorch CPU** (683 Mo compressée) : elle tourne sur n'importe quelle machine,
+  sans carte NVIDIA. Les scores diffèrent du GPU d'environ 5 × 10⁻⁵ (1,59460 contre
+  1,59464 sur `screw/thread_side/000`), sans changer la décision.
+- **Même PyTorch qu'en évaluation** : `torch==2.11.0` est épinglé dans les deux extras
+  (`cpu` pour Docker et la CI, `cu128` en développement).
+- **Démarrage sans internet** : les poids ResNet-18 sont téléchargés pendant la
+  construction de l'image.
+- **Les images MVTec n'entrent jamais dans l'image** : le `.dockerignore` est une liste
+  blanche.
+- **Modèle chargé une seule fois**, au démarrage ; un artefact manquant empêche le
+  service de démarrer. Docker vérifie `/health` toutes les 30 s.
+- **Pas d'administrateur** : le serveur ne tourne pas en `root`, l'administrateur du
+  système, mais avec un utilisateur ordinaire. Si une faille était trouvée dans l'API,
+  elle ne donnerait pas tous les droits dans le conteneur.
 
 ## Limites connues
 
@@ -214,18 +323,24 @@ Résumé ci-dessous ; la fiche complète est dans [`MODEL_CARD.md`](MODEL_CARD.m
 - **Petits ensembles de test** : un FPR de 0,091 correspond à 1 pièce sur 11. Les taux
   du seuil n'ont pas encore d'intervalle de confiance.
 - **Coûts et prévalence supposés**, pas mesurés en usine.
+- **Seuils de production mesurés sur leur propre validation** : leurs taux d'erreur
+  sont optimistes, et sur screw, 16 % des vis défectueuses de cette validation restent
+  déjà sous le seuil.
 - **Banque construite avec 40 % de `test/good`**, écart assumé à l'article PatchCore
   (nécessaire pour corriger le raccourci de provenance).
 
 ## Reproduire les résultats
 
-Prérequis : Python 3.12, [uv](https://docs.astral.sh/uv/), un GPU conseillé.
+Prérequis : Python 3.12, [uv](https://docs.astral.sh/uv/), un GPU NVIDIA conseillé.
 
 ```bash
 git clone https://github.com/raybelpro77git/mvtec-anomaly-qc.git
 cd mvtec-anomaly-qc
-uv sync
+uv sync --extra cu128   # PyTorch CUDA 12.8 ; --extra cpu sans GPU NVIDIA
 ```
+
+PyTorch est installé par un extra : un simple `uv sync`, sans `--extra`, le
+désinstalle.
 
 Télécharger MVTec AD depuis le [site de MVTec](https://www.mvtec.com/company/research/datasets/mvtec-ad)
 et placer les catégories dans `data/mvtec_ad/` (`data/mvtec_ad/carpet/`, etc.).
@@ -252,8 +367,8 @@ uv run python scripts/plot_heatmaps.py --category hazelnut --held-out crack --n-
 Les runs sont enregistrés dans `mlflow.db` ; pour les parcourir :
 `uv run mlflow ui --backend-store-uri sqlite:///mlflow.db`.
 
-Tests et qualité : `uv run pytest` (153 tests), `uv run ruff check .`, exécutés aussi
-par la CI GitHub Actions à chaque push.
+Tests et qualité : `uv run pytest` (186 tests), `uv run ruff check .`, exécutés aussi
+par la CI GitHub Actions (PyTorch CPU) sur `main` et sur chaque pull request.
 
 ## Organisation du dépôt
 
@@ -265,15 +380,17 @@ par la CI GitHub Actions à chaque push.
 | `src/anomaly_qc/evaluation/` | bootstrap, métriques de localisation, seuil au coût |
 | `src/anomaly_qc/tracking.py` | traçabilité MLflow (commit, état du dépôt, empreintes) |
 | `src/anomaly_qc/visualization.py` | figures des cartes de chaleur |
+| `src/anomaly_qc/deployment/` | artefacts, détecteur, rendu de la carte, API FastAPI, réglages, point d'entrée Uvicorn, page de démo |
+| `Dockerfile`, `.dockerignore` | image de l'API (PyTorch CPU, artefacts et poids inclus) |
 | `scripts/` | points d'entrée minces, un par étape |
-| `splits/` | les 14 folds en JSON |
+| `splits/` | les 14 folds en JSON et le découpage de production par catégorie |
 | `reports/` | résultats chiffrés (CSV) et figures citées ici |
 | `tests/` | tests unitaires (pytest) |
 
 ## Licence et attribution
 
-Les images de MVTec AD et les figures qui en sont dérivées (`reports/figures/`) sont
-sous licence [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) :
+Les images de MVTec AD, les figures qui en sont dérivées (`reports/figures/`) et les
+banques de mémoire publiées dans la release sont sous licence [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) :
 usage non commercial uniquement.
 
 > Paul Bergmann, Kilian Batzner, Michael Fauser, David Sattlegger, Carsten Steger.

@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contrôle qualité par détection d'anomalies</title>
+  <style>
+    /* Mise en page lisible et centrée sans police externe. */
+    body {
+      font-family: system-ui, sans-serif;
+      max-width: 760px;
+      margin: 32px auto;
+      padding: 0 16px;
+      line-height: 1.5;
+      color: #1f2328;
+    }
+    form { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+
+    /* La couleur renforce le mot (« Défectueuse » / « Conforme ») pour rester accessible. */
+    .verdict { padding: 8px 12px; border-radius: 6px; font-weight: 600; }
+    .verdict.ok { background: #dafbe1; color: #116329; }
+    .verdict.defect { background: #ffebe9; color: #a40e26; }
+    .verdict.error { background: #fff8c5; color: #7d4e00; }
+
+    #images { display: flex; flex-wrap: wrap; gap: 16px; }
+    #images[hidden] { display: none; }
+    figure { margin: 0; text-align: center; }
+    /* 224 × 224 sans garder les proportions : c'est exactement le redimensionnement
+       fait par le modèle, donc la carte tombe pile sur l'image. */
+    figure img { width: 224px; height: 224px; display: block; }
+    .overlay { position: relative; width: 224px; height: 224px; }
+    .overlay img { position: absolute; inset: 0; }
+    /* screen : le noir de la carte ne change rien, seules les zones chaudes
+       éclairent l'image, qui garde son contraste sur les pièces normales. */
+    #overlay-heat { mix-blend-mode: screen; opacity: 0.85; }
+
+    /* Pied de page discret pour la mention de licence. */
+    footer {
+      margin-top: 32px;
+      padding-top: 12px;
+      border-top: 1px solid #d0d7de;
+      font-size: 0.875rem;
+      color: #57606a;
+    }
+  </style>
+</head>
+<body>
+  <h1>Contrôle qualité par détection d'anomalies</h1>
+  <p>Démo de PatchCore sur MVTec AD.</p>
+
+  <!-- Les attributs name ("file" et "category") correspondent aux paramètres de POST /predict. -->
+  <form id="predict-form">
+    <label>Image <input type="file" name="file" accept="image/*" required></label>
+    <label>Catégorie <select name="category" id="category" required></select></label>
+    <button type="submit">Analyser</button>
+  </form>
+  <p id="result"></p>
+
+  <!-- hidden : masqué tant qu'aucune analyse n'a réussi. -->
+  <div id="images" hidden>
+    <figure>
+      <img id="input-image" alt="Image envoyée">
+      <figcaption>Image envoyée</figcaption>
+    </figure>
+    <figure>
+      <img id="heatmap-image" alt="Carte de chaleur">
+      <figcaption>Carte de chaleur</figcaption>
+    </figure>
+    <figure>
+      <div class="overlay">
+        <img id="overlay-base" alt="">
+        <img id="overlay-heat" alt="">
+      </div>
+      <figcaption>Superposition</figcaption>
+    </figure>
+  </div>
+
+  <p>
+    Plus une zone est claire, plus elle s'écarte des pièces sans défaut vues à
+    l'entraînement. Le score est le maximum de cette carte, mesuré avant le
+    lissage de l'affichage, puis comparé au seuil de la catégorie.
+  </p>
+
+  <footer>
+    Modèle entraîné sur MVTec AD (MVTec Software GmbH), licence CC BY-NC-SA 4.0,
+    usage non commercial.
+  </footer>
+
+  <script>
+    async function init() {
+      const form = document.getElementById("predict-form");
+      const select = document.getElementById("category");
+      const result = document.getElementById("result");
+      const button = form.querySelector("button");
+      const images = document.getElementById("images");
+      const inputImage = document.getElementById("input-image");
+      const heatmapImage = document.getElementById("heatmap-image");
+      const overlayBase = document.getElementById("overlay-base");
+      const overlayHeat = document.getElementById("overlay-heat");
+
+      // Conserve la dernière URL temporaire pour la libérer à l'analyse suivante.
+      let previousObjectUrl = null;
+
+      // Remplit la liste depuis /health pour rester synchronisé avec l'API.
+      const healthResponse = await fetch("/health");
+      const health = await healthResponse.json();
+      for (const name of health.categories) {
+        select.add(new Option(name, name));
+      }
+
+      form.addEventListener("submit", async (event) => {
+        // Empêche le rechargement de la page par défaut du formulaire HTML.
+        event.preventDefault();
+
+        // Pris au moment de l'envoi : la carte reçue correspondra à cette image,
+        // même si l'utilisateur en choisit une autre pendant l'analyse.
+        const file = form.elements.file.files[0];
+
+        // Bloque le double-clic et retire la couleur précédente pendant l'attente.
+        button.disabled = true;
+        result.className = "";
+        result.textContent = "Analyse en cours...";
+
+        try {
+          let response, body;
+          try {
+            // FormData construit automatiquement le corps multipart/form-data et sa frontière (boundary).
+            response = await fetch("/predict", {
+              method: "POST",
+              body: new FormData(form),
+            });
+            body = await response.json();
+          } catch (error) {
+            // Serveur injoignable, ou réponse qui n'est pas du JSON (erreur 500).
+            result.className = "verdict error";
+            result.textContent = "Erreur : le serveur ne répond pas correctement.";
+            images.hidden = true;
+            return;
+          }
+
+          if (!response.ok) {
+            // Pour une erreur 400/422, detail est une chaîne ; pour un champ manquant, FastAPI renvoie une liste d'objets.
+            const detail =
+              typeof body.detail === "string"
+                ? body.detail
+                : JSON.stringify(body.detail);
+            // textContent évite toute interprétation HTML du texte venu du serveur.
+            result.className = "verdict error";
+            result.textContent = `Erreur : ${detail}`;
+            images.hidden = true;
+            return;
+          }
+
+          // Applique la classe visuelle correspondant au verdict tout en gardant le mot explicite.
+          const verdict = body.is_defective ? "Défectueuse" : "Conforme";
+          result.className = body.is_defective ? "verdict defect" : "verdict ok";
+          result.textContent = `${verdict} : score ${body.score.toFixed(3)}, seuil ${body.threshold.toFixed(3)}`;
+
+          // Libère l'URL de l'image précédente pour éviter de garder des copies en mémoire.
+          if (previousObjectUrl !== null) {
+            URL.revokeObjectURL(previousObjectUrl);
+          }
+          const objectUrl = URL.createObjectURL(file);
+          previousObjectUrl = objectUrl;
+
+          const heatmapUrl = `data:image/png;base64,${body.heatmap_png}`;
+
+          inputImage.src = objectUrl;
+          overlayBase.src = objectUrl;
+          heatmapImage.src = heatmapUrl;
+          overlayHeat.src = heatmapUrl;
+          images.hidden = false;
+        } finally {
+          // Exécuté même en cas d'erreur ou de return : le bouton ne reste jamais bloqué.
+          button.disabled = false;
+        }
+      });
+    }
+
+    init().catch(() => {
+      const result = document.getElementById("result");
+      result.className = "verdict error";
+      result.textContent =
+        "Impossible de charger les catégories : l'API est-elle lancée ?";
+    });
+  </script>
+</body>
+</html>
