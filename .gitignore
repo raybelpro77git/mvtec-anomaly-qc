@@ -16,6 +16,8 @@ reports/*.csv
 !reports/bootstrap_*.csv
 # Exception : les résultats du seuil au coût sont commités, car le README les cite.
 !reports/threshold_*.csv
+# Exception : les mesures de latence servent de référence pour comparer les variantes V4.
+!reports/latency_*.csv
 # Figures d'analyse en PNG : lourdes et régénérables avec plot_heatmaps.py.
 # Seules les versions JPEG, citées par le README, sont commitées.
 reports/figures/*.png
