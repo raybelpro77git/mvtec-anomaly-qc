@@ -4,6 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Contrôle qualité par détection d'anomalies</title>
+  <style>
+    #images { display: flex; flex-wrap: wrap; gap: 16px; }
+    #images[hidden] { display: none; }
+    figure { margin: 0; text-align: center; }
+    /* 224 × 224 sans garder les proportions : c'est exactement le redimensionnement
+       fait par le modèle, donc la carte tombe pile sur l'image. */
+    figure img { width: 224px; height: 224px; display: block; }
+    .overlay { position: relative; width: 224px; height: 224px; }
+    .overlay img { position: absolute; inset: 0; }
+    /* screen : le noir de la carte ne change rien, seules les zones chaudes
+       éclairent l'image, qui garde son contraste sur les pièces normales. */
+    #overlay-heat { mix-blend-mode: screen; opacity: 0.85; }
+  </style>
 </head>
 <body>
   <h1>Contrôle qualité par détection d'anomalies</h1>
@@ -17,12 +30,39 @@
   </form>
   <p id="result"></p>
 
+  <!-- hidden : masqué tant qu'aucune analyse n'a réussi. -->
+  <div id="images" hidden>
+    <figure>
+      <img id="input-image" alt="Image envoyée">
+      <figcaption>Image envoyée</figcaption>
+    </figure>
+    <figure>
+      <img id="heatmap-image" alt="Carte de chaleur">
+      <figcaption>Carte de chaleur</figcaption>
+    </figure>
+    <figure>
+      <div class="overlay">
+        <img id="overlay-base" alt="">
+        <img id="overlay-heat" alt="">
+      </div>
+      <figcaption>Superposition</figcaption>
+    </figure>
+  </div>
+
   <script>
     async function init() {
       const form = document.getElementById("predict-form");
       const select = document.getElementById("category");
       const result = document.getElementById("result");
       const button = form.querySelector("button");
+      const images = document.getElementById("images");
+      const inputImage = document.getElementById("input-image");
+      const heatmapImage = document.getElementById("heatmap-image");
+      const overlayBase = document.getElementById("overlay-base");
+      const overlayHeat = document.getElementById("overlay-heat");
+
+      // Conserve la dernière URL temporaire pour la libérer à l'analyse suivante.
+      let previousObjectUrl = null;
 
       // Remplit la liste depuis /health pour rester synchronisé avec l'API.
       const healthResponse = await fetch("/health");
@@ -34,6 +74,10 @@
       form.addEventListener("submit", async (event) => {
         // Empêche le rechargement de la page par défaut du formulaire HTML.
         event.preventDefault();
+
+        // Pris au moment de l'envoi : la carte reçue correspondra à cette image,
+        // même si l'utilisateur en choisit une autre pendant l'analyse.
+        const file = form.elements.file.files[0];
 
         // Bloque le double-clic et affiche un retour visuel pendant l'inférence.
         button.disabled = true;
@@ -51,6 +95,7 @@
           } catch (error) {
             // Serveur injoignable, ou réponse qui n'est pas du JSON (erreur 500).
             result.textContent = "Erreur : le serveur ne répond pas correctement.";
+            images.hidden = true;
             return;
           }
 
@@ -62,11 +107,27 @@
                 : JSON.stringify(body.detail);
             // textContent évite toute interprétation HTML du texte venu du serveur.
             result.textContent = `Erreur : ${detail}`;
+            images.hidden = true;
             return;
           }
 
           const verdict = body.is_defective ? "Défectueuse" : "Conforme";
           result.textContent = `${verdict} : score ${body.score.toFixed(3)}, seuil ${body.threshold.toFixed(3)}`;
+
+          // Libère l'URL de l'image précédente pour éviter de garder des copies en mémoire.
+          if (previousObjectUrl !== null) {
+            URL.revokeObjectURL(previousObjectUrl);
+          }
+          const objectUrl = URL.createObjectURL(file);
+          previousObjectUrl = objectUrl;
+
+          const heatmapUrl = `data:image/png;base64,${body.heatmap_png}`;
+
+          inputImage.src = objectUrl;
+          overlayBase.src = objectUrl;
+          heatmapImage.src = heatmapUrl;
+          overlayHeat.src = heatmapUrl;
+          images.hidden = false;
         } finally {
           // Exécuté même en cas d'erreur ou de return : le bouton ne reste jamais bloqué.
           button.disabled = false;
