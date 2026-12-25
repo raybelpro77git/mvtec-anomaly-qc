@@ -1,0 +1,17 @@
+# Liste blanche : tout est exclu, puis on réautorise ce dont l'image a besoin.
+# Un nouveau dossier (données, résultats) reste ainsi hors de l'image par défaut.
+# Les images MVTec (data/, licence non commerciale) n'y entrent jamais.
+*
+
+!pyproject.toml
+!uv.lock
+!.python-version
+# Déclaré dans pyproject.toml (readme) : nécessaire pour installer le paquet.
+!README.md
+!src/
+# Banques et config.json, construits par build_artifacts.py (hors git).
+!artifacts/
+
+# Fichiers compilés Python, même à l'intérieur des dossiers réautorisés.
+**/__pycache__
+**/*.py[oc]
