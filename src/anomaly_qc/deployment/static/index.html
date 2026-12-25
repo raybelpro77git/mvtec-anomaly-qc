@@ -8,5 +8,76 @@
 <body>
   <h1>Contrôle qualité par détection d'anomalies</h1>
   <p>Démo de PatchCore sur MVTec AD.</p>
+
+  <!-- Les attributs name ("file" et "category") correspondent aux paramètres de POST /predict. -->
+  <form id="predict-form">
+    <label>Image <input type="file" name="file" accept="image/*" required></label>
+    <label>Catégorie <select name="category" id="category" required></select></label>
+    <button type="submit">Analyser</button>
+  </form>
+  <p id="result"></p>
+
+  <script>
+    async function init() {
+      const form = document.getElementById("predict-form");
+      const select = document.getElementById("category");
+      const result = document.getElementById("result");
+      const button = form.querySelector("button");
+
+      // Remplit la liste depuis /health pour rester synchronisé avec l'API.
+      const healthResponse = await fetch("/health");
+      const health = await healthResponse.json();
+      for (const name of health.categories) {
+        select.add(new Option(name, name));
+      }
+
+      form.addEventListener("submit", async (event) => {
+        // Empêche le rechargement de la page par défaut du formulaire HTML.
+        event.preventDefault();
+
+        // Bloque le double-clic et affiche un retour visuel pendant l'inférence.
+        button.disabled = true;
+        result.textContent = "Analyse en cours...";
+
+        try {
+          let response, body;
+          try {
+            // FormData construit automatiquement le corps multipart/form-data et sa frontière (boundary).
+            response = await fetch("/predict", {
+              method: "POST",
+              body: new FormData(form),
+            });
+            body = await response.json();
+          } catch (error) {
+            // Serveur injoignable, ou réponse qui n'est pas du JSON (erreur 500).
+            result.textContent = "Erreur : le serveur ne répond pas correctement.";
+            return;
+          }
+
+          if (!response.ok) {
+            // Pour une erreur 400/422, detail est une chaîne ; pour un champ manquant, FastAPI renvoie une liste d'objets.
+            const detail =
+              typeof body.detail === "string"
+                ? body.detail
+                : JSON.stringify(body.detail);
+            // textContent évite toute interprétation HTML du texte venu du serveur.
+            result.textContent = `Erreur : ${detail}`;
+            return;
+          }
+
+          const verdict = body.is_defective ? "Défectueuse" : "Conforme";
+          result.textContent = `${verdict} : score ${body.score.toFixed(3)}, seuil ${body.threshold.toFixed(3)}`;
+        } finally {
+          // Exécuté même en cas d'erreur ou de return : le bouton ne reste jamais bloqué.
+          button.disabled = false;
+        }
+      });
+    }
+
+    init().catch(() => {
+      document.getElementById("result").textContent =
+        "Impossible de charger les catégories : l'API est-elle lancée ?";
+    });
+  </script>
 </body>
 </html>
