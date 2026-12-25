@@ -6,14 +6,19 @@ permettant d'interroger le service de contrôle qualité via HTTP.
 
 import base64
 import io
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, Form, HTTPException, UploadFile
+from fastapi.responses import HTMLResponse
 from PIL import Image
 from pydantic import BaseModel
 
 from anomaly_qc.deployment.predictor import AnomalyDetector
 from anomaly_qc.deployment.rendering import heatmap_to_png
+
+# Page de démo servie sur /, embarquée dans le paquet (et donc dans l'image).
+_DEMO_PAGE = Path(__file__).parent / "static" / "index.html"
 
 
 class HealthResponse(BaseModel):
@@ -56,10 +61,18 @@ def create_app(detector: AnomalyDetector) -> FastAPI:
             pour l'inférence.
 
     Returns:
-        L'application FastAPI configurée avec les routes ``GET /health`` et
-        ``POST /predict``.
+        L'application FastAPI configurée avec la page de démo (GET /)
+        et les routes GET /health et POST /predict.
     """
     app = FastAPI(title="Contrôle qualité par détection d'anomalies", version="0.1.0")
+
+    # Lue une seule fois, comme le détecteur : pas d'accès disque par requête.
+    demo_html = _DEMO_PAGE.read_text(encoding="utf-8")
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def demo() -> str:
+        """Sert la page de démo, qui appelle POST /predict depuis le navigateur."""
+        return demo_html
 
     @app.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:

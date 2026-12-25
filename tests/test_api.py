@@ -167,3 +167,19 @@ def test_predict_truncated_image_returns_400(
     )
 
     assert response.status_code == 400
+
+
+def test_root_serves_demo_page(client: TestClient) -> None:
+    """Vérifie que GET / sert la page de démo en HTML, et non en JSON.
+
+    Sans response_class=HTMLResponse, FastAPI renverrait la page en JSON, entre
+    guillemets, et le navigateur afficherait le code au lieu de la page.
+
+    Args:
+        client: Client HTTP de test fourni par la fixture.
+    """
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "<title>" in response.text
