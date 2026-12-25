@@ -8,6 +8,8 @@ fausse alarme coûte 1, un défaut raté coûte ``cost_ratio``.
 
 import numpy as np
 
+from anomaly_qc.evaluation.bootstrap import stratified_resample
+
 
 def error_rates(
     scores: np.ndarray, labels: np.ndarray, threshold: float
@@ -148,3 +150,55 @@ def cost_optimal_threshold(
     id_min_cost = np.argmin(costs)
 
     return float(thresholds[id_min_cost]), float(costs[id_min_cost])
+
+
+def bootstrap_thresholds(
+    scores: np.ndarray,
+    labels: np.ndarray,
+    *,
+    prevalence: float,
+    cost_ratio: float,
+    n_resamples: int = 1000,
+    seed: int = 0,
+) -> np.ndarray:
+    """Mesure la sensibilité du seuil optimal par rééchantillonnage stratifié.
+
+    Le modèle et ses scores restent fixes : seules les pièces de la validation
+    changent d'un tirage à l'autre. Une forte dispersion des seuils montre que
+    le choix dépend de l'échantillon de validation plutôt que du modèle.
+
+    Args:
+        scores: Scores d'anomalie sur le jeu de validation.
+        labels: Étiquettes binaires correspondantes (0 : normal, 1 : défaut).
+        prevalence: Prévalence attendue des défauts en production.
+        cost_ratio: Rapport coût d'un faux négatif / coût d'un faux positif.
+        n_resamples: Nombre de tirages bootstrap à effectuer.
+        seed: Graine du générateur aléatoire pour la reproductibilité.
+
+    Returns:
+        Tableau NumPy de taille ``n_resamples`` contenant les seuils obtenus.
+
+    Raises:
+        ValueError: Si ``n_resamples`` est inférieur à 1.
+    """
+    if n_resamples < 1:
+        raise ValueError(f"n_resamples doit être >= 1, reçu {n_resamples}.")
+
+    scores = np.asarray(scores, dtype=float)
+    labels = np.asarray(labels)
+
+    rng = np.random.default_rng(seed)
+    thresholds = np.empty(n_resamples, dtype=float)
+
+    for i in range(n_resamples):
+        indices = stratified_resample(labels, rng)
+        # On ignore le coût minimal renvoyé pour ne conserver que le seuil.
+        threshold, _ = cost_optimal_threshold(
+            scores[indices],
+            labels[indices],
+            prevalence=prevalence,
+            cost_ratio=cost_ratio,
+        )
+        thresholds[i] = threshold
+
+    return thresholds
