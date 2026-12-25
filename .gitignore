@@ -23,4 +23,4 @@ reports/*.csv
 reports/figures/*.png
 # Artefacts du modèle (banques de mémoire, ~128 Mo) : construits par
 # build_artifacts.py, copiés dans l'image Docker et publiés en release GitHub.
-/artifacts/
+/artifacts*/
