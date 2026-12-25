@@ -1,0 +1,7 @@
+category,coreset_ratio,n_val_normal,n_val_defect,threshold_full,fnr_full,fpr_full,threshold_p5,threshold_p50,threshold_p95,share_zero_fpr,git_commit,git_dirty
+carpet,0.1,67,89,1.2172,0.0337,0.0149,1.2028,1.2172,1.2553,0.029,2e6daf1eb8bd8dedc1da441977d43c09ea8f37b4,False
+carpet,0.05,67,89,1.2682,0.0562,0.0149,1.2006,1.2682,1.4746,0.051,2e6daf1eb8bd8dedc1da441977d43c09ea8f37b4,False
+hazelnut,0.1,94,70,2.4136,0.0143,0.0,2.3316,2.4136,2.4565,0.53,2e6daf1eb8bd8dedc1da441977d43c09ea8f37b4,False
+hazelnut,0.05,94,70,2.4242,0.0143,0.0,2.3337,2.4242,2.4565,0.554,2e6daf1eb8bd8dedc1da441977d43c09ea8f37b4,False
+screw,0.1,80,119,1.5089,0.1597,0.025,1.423,1.5089,1.5452,0.005,2e6daf1eb8bd8dedc1da441977d43c09ea8f37b4,False
+screw,0.05,80,119,1.5877,0.2269,0.0,1.5154,1.5764,1.5963,0.444,2e6daf1eb8bd8dedc1da441977d43c09ea8f37b4,False
