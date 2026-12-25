@@ -18,7 +18,8 @@ jobs:
           enable-cache: true
 
       - name: Installer les dépendances
-        run: uv sync --locked
+        # PyTorch CPU : la CI n'a pas de GPU, et ces roues sont bien plus légères.
+        run: uv sync --locked --extra cpu
 
       - name: Lint et formatage
         run: uv run ruff check . && uv run ruff format --check .
